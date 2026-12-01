@@ -63,8 +63,15 @@ _RESERVED_ENV_SETTERS = {
     HTTP_PROXY_ENV_NAME: "the egress proxy",
     ROOTS_ENV_NAME: "the core",
 }
-# A mapped form such as ::ffff:127.0.0.1 would otherwise reach a denied IPv4 address.
-_IPV4_MAPPED_BLOCK = ipaddress.IPv6Network("::ffff:0:0/96")
+# Each range would get around a denied range, so a cidrs entry must not overlap it.
+# Only the config check uses them: no rendered deny list names them.
+_CIDR_REFUSED_RANGES = (
+    # A mapped form such as ::ffff:127.0.0.1 would reach a denied IPv4 address.
+    ("the IPv4-mapped block", ipaddress.IPv6Network("::ffff:0:0/96")),
+    # Linux routes a connect to 0.0.0.0 or :: to the local host.
+    ("the unspecified-address range", ipaddress.IPv4Network("0.0.0.0/8")),
+    ("the unspecified-address range", ipaddress.IPv6Network("::/128")),
+)
 _RESERVED_PLUGIN_NAME = "agent-proxy"
 
 
@@ -404,11 +411,12 @@ def _cidr_entry_failure(field: str, entry: str) -> str | None:
                 f"{field} must not overlap {denied!r}, which stays denied, "
                 f"got {entry!r}"
             )
-    if network.overlaps(_IPV4_MAPPED_BLOCK):
-        return (
-            f"{field} must not overlap the IPv4-mapped block "
-            f"{str(_IPV4_MAPPED_BLOCK)!r}, got {entry!r}"
-        )
+    for description, refused in _CIDR_REFUSED_RANGES:
+        if network.overlaps(refused):
+            return (
+                f"{field} must not overlap {description} {str(refused)!r}, "
+                f"got {entry!r}"
+            )
     return None
 
 

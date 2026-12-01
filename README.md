@@ -4,10 +4,10 @@
 [![Licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Gravital-Forge/agent-proxy)](https://github.com/Gravital-Forge/agent-proxy/releases)
 
-agent-proxy is a per-agent MCP proxy. An agent calls a tool with a token minted for one scope, and
-the proxy runs the scoped, credentialed action in a short-lived container. That container holds only
-what the scope grants the action: files, domains and IP ranges, credentials, and plain environment
-variables. The credentials stay in the container, so the agent never holds one.
+agent-proxy is an MCP proxy for AI agents. An agent calls a tool with a token minted for one scope,
+and the proxy runs the scoped, credentialed action in a short-lived container. That container holds
+only what the scope grants the action: files, domains and IP ranges, credentials, and plain
+environment variables. The credentials stay in the container, so the agent never holds one.
 
 ## Why
 

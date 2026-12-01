@@ -1172,6 +1172,29 @@ CIDR_REFUSALS = [
         "got '::ffff:10.0.0.0/104'",
         id="ipv4-mapped",
     ),
+    pytest.param(
+        ["0.0.0.0/32"],
+        "cidrs.0 must not overlap the unspecified-address range '0.0.0.0/8', "
+        "got '0.0.0.0/32'",
+        id="ipv4-unspecified-address",
+    ),
+    pytest.param(
+        ["0.0.0.0/8"],
+        "cidrs.0 must not overlap the unspecified-address range '0.0.0.0/8', "
+        "got '0.0.0.0/8'",
+        id="ipv4-unspecified-range",
+    ),
+    pytest.param(
+        ["0.0.0.0/5"],
+        "cidrs.0 must not overlap the unspecified-address range '0.0.0.0/8', "
+        "got '0.0.0.0/5'",
+        id="around-ipv4-unspecified-range",
+    ),
+    pytest.param(
+        ["::/128"],
+        "cidrs.0 must not overlap the unspecified-address range '::/128', got '::/128'",
+        id="ipv6-unspecified-address",
+    ),
 ]
 
 

@@ -64,7 +64,9 @@ A grant has these fields:
   - overlaps a range that stays denied in every proxy: `127.0.0.0/8`, `::1/128`,
     `fd00:ec2::254/128`, or `fd20:ce::254/128`. So `0.0.0.0/0` and `::/0` are refused;
   - overlaps the IPv4-mapped block `::ffff:0:0/96`, through which a mapped form would reach a denied
-    IPv4 address.
+    IPv4 address;
+  - overlaps the unspecified-address range `0.0.0.0/8` or `::/128`. On Linux a connect to `0.0.0.0`
+    or `::` reaches the local host, so such an entry would get around the loopback deny.
 
   Each refused entry gives one failure line, located by its index, such as
   `scopes.dev-agent.grants.github.pr_view.cidrs.0`. The address `169.254.169.254`, the cloud
