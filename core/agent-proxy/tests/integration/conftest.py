@@ -29,6 +29,8 @@ RUNNER_IMAGE_TAG = f"{PLUGIN_NAME}:runner"
 RUNNER_IMAGE_LABELS = TEST_LABELS | {"agent-proxy.test.fixture": "runner"}
 PROBE_DIR = Path(__file__).parent.parent / "egress-probe"
 PROBE_IMAGE_TAG = "apx-egress-probe:it"
+FAKE_IMDS_DIR = Path(__file__).parent.parent / "fake-imds"
+FAKE_IMDS_IMAGE_TAG = "apx-fake-imds:it"
 VERIFIER_DIR = Path(__file__).parents[3] / "verifier"
 VERIFIER_BUILD_TAG = "apx-verifier-build:it"
 VERIFIER_IMAGE_TAG = "apx-verifier:it"
@@ -166,6 +168,22 @@ def probe_image(docker_client: DockerClient) -> Iterator[str]:
     )
     try:
         yield PROBE_IMAGE_TAG
+    finally:
+        docker_client.images.remove(image.id, force=True)
+
+
+@pytest.fixture(scope="session")
+def fake_imds_image(docker_client: DockerClient) -> Iterator[str]:
+    """The tag of the fake metadata service image the CIDR egress tests run."""
+    image, _ = docker_client.images.build(
+        path=str(FAKE_IMDS_DIR),
+        tag=FAKE_IMDS_IMAGE_TAG,
+        labels=TEST_LABELS,
+        rm=True,
+        forcerm=True,
+    )
+    try:
+        yield FAKE_IMDS_IMAGE_TAG
     finally:
         docker_client.images.remove(image.id, force=True)
 
