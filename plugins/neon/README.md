@@ -84,10 +84,10 @@ branch's env file, when the file is there.
 
 It returns `name` and `deleted`. `deleted` is `true` when it deleted a branch. It is `false` when no
 branch has the name, or when the delete answers 404, which the plugin takes as a branch already
-gone. The acceptance check "A Neon branch with a real key" confirms that Neon answers 404 for a
-branch already gone. The file is removed either way. A second delete of a name is no failure: it
-returns `deleted: false`. Two branches with the name are a failure. Its manifest timeout is `2m`,
-and it runs under a deadline 90 seconds after it starts.
+gone. The acceptance check "A Neon branch with a real key" confirms that a second delete of a name
+finds no branch and returns `deleted: false`. The file is removed either way. A second delete of a
+name is no failure: it returns `deleted: false`. Two branches with the name are a failure. Its
+manifest timeout is `2m`, and it runs under a deadline 90 seconds after it starts.
 
 ### What an action returns
 
