@@ -330,13 +330,12 @@ README.
 
 16. **A Neon branch with a real key.** This check shows that the neon plugin makes a branch on the
     real service, writes a URI that opens the branch and not its parent into a file that the agent
-    reads and other users cannot, and deletes the branch and the file. It confirms the three Neon
-    facts that the plugin's tests cannot show, which
-    [the neon plugin's README](../plugins/neon/README.md) cites. Take a Neon project whose
-    organization has not joined Neon's Early Access Program, its ID `<project id>`, and an API key
-    scoped to that project. In the project, take a parent branch, its ID `<parent id>` and its name
-    `<parent name>`, the host of its read-write endpoint `<parent host>`, and a role `<role>` and a
-    database `<database>` on it.
+    reads and other users cannot, and deletes the branch and the file. It confirms the Neon facts
+    that the plugin's tests cannot show, which [the neon plugin's README](../plugins/neon/README.md)
+    cites. Take a Neon project whose organization has not joined Neon's Early Access Program, its ID
+    `<project id>`, and an API key scoped to that project. In the project, take a parent branch, its
+    ID `<parent id>` and its name `<parent name>`, the host of its read-write endpoint
+    `<parent host>`, and a role `<role>` and a database `<database>` on it.
 
     Store the key as the credential `neon-api-key`, as
     [The first start](deployment.md#the-first-start) stores each credential. As the agent, make an

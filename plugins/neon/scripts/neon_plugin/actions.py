@@ -221,11 +221,13 @@ def _wait_for_operation(project_id: str, operation: object, deadline: float) -> 
 
     Raises:
         ApiError: the operation's id is unsafe in a path, it ended in a
-            failure status, it was not done by deadline, or a poll failed.
+            failure status, it was not done by deadline, or a poll failed or
+            answered no status.
     """
     operation_id = api.safe_path_segment(_member(operation, "id"))
     action = _member(operation, "action")
     status = _member(operation, "status")
+    path = f"/projects/{project_id}/operations/{operation_id}"
     while status not in OPERATION_DONE:
         if status in OPERATION_FAILED:
             raise ApiError(f"operation {operation_id} ({action}) ended {status}")
@@ -235,12 +237,10 @@ def _wait_for_operation(project_id: str, operation: object, deadline: float) -> 
                 "at its deadline"
             )
         api.sleep(POLL_SECONDS)
-        answer = api.request(
-            "GET",
-            f"/projects/{project_id}/operations/{operation_id}",
-            deadline=deadline,
-        )
+        answer = api.request("GET", path, deadline=deadline)
         status = _member(answer, "operation", "status")
+        if not isinstance(status, str):
+            raise ApiError(f"GET {path} answered no operation status")
 
 
 def _clean_up(grant: Settings, name: str, expires_at: str) -> str:

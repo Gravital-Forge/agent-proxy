@@ -376,6 +376,26 @@ def test_a_failed_operation_deletes_the_branch(neon: FakeNeon) -> None:
     assert neon.seen[-2:] == CLEANUP_REQUESTS
 
 
+@pytest.mark.parametrize(
+    "operation",
+    [{"id": "op-start-1", "action": "start_compute"}, {"status": 7}, "finished"],
+)
+def test_a_poll_that_answers_no_status_fails_at_once(
+    neon: FakeNeon, clock: FakeClock, operation: object
+) -> None:
+    """A poll answer with no string status fails without polling again."""
+    _serve_create(neon)
+    neon.answer(
+        "GET", f"{PROJECT}/operations/op-start-1", (200, {"operation": operation})
+    )
+
+    assert _call("branch_create", {}) == _failure(
+        f"GET {PROJECT}/operations/op-start-1 answered no operation status{DELETED}"
+    )
+    assert neon.seen.count(("GET", f"{PROJECT}/operations/op-start-1")) == 1
+    assert clock.sleeps == [1.0, 1.0]
+
+
 @pytest.mark.parametrize("status", ["error", "cancelled"])
 def test_an_operation_answered_failed_at_once_deletes_the_branch(
     neon: FakeNeon, clock: FakeClock, status: str

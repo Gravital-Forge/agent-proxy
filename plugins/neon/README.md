@@ -25,7 +25,8 @@ So the plugin's tool surface is the whole limit:
 - A branch copies its parent's roles with their passwords, so the parent's password would open the
   new branch's URI and the parent alike. The plugin resets the role's password on the new branch
   only, and checks that the URI holds the new password before it writes the file. So the URI cannot
-  open the parent.
+  open the parent. The acceptance check "A Neon branch with a real key" confirms that the reset
+  changes the role's password on the new branch alone.
 - The URI and the password go to the file and nowhere else. They never reach `stdout`, `stderr`, or
   a result, so they never reach the agent's transcript.
 - Every branch carries Neon's `expires_at`, so Neon deletes a branch whose delete never came. The
