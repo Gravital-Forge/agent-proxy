@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
@@ -6,8 +7,10 @@ import yaml
 from pydantic import ValidationError
 
 from agent_proxy.config import (
+    ALWAYS_DENIED_CIDRS,
     DOMAIN_PATTERN,
     GRANT_KEY_PATTERN,
+    HTTP_PROXY_ENV_NAME,
     PROXY_ENV_NAME,
     ROOTS_ENV_NAME,
     ConfigError,
@@ -90,6 +93,23 @@ def test_domain_pattern_admits_only_literal_host_names() -> None:
 def test_proxy_env_name_is_the_egress_proxy_s_variable() -> None:
     """The variable a cage reaches its egress proxy through is HTTPS_PROXY."""
     assert PROXY_ENV_NAME == "HTTPS_PROXY"
+
+
+def test_http_proxy_env_name_is_the_plain_http_proxy_variable() -> None:
+    """The variable a cage reaches its egress proxy through for plain HTTP."""
+    assert HTTP_PROXY_ENV_NAME == "HTTP_PROXY"
+
+
+def test_always_denied_cidrs_are_the_default_deny_list_less_the_metadata_address() -> (
+    None
+):
+    """The ranges every proxy keeps denied, in the order a deny list renders them."""
+    assert ALWAYS_DENIED_CIDRS == (
+        "fd00:ec2::254/128",
+        "fd20:ce::254/128",
+        "127.0.0.0/8",
+        "::1/128",
+    )
 
 
 def test_roots_env_name_is_the_cage_s_roots_variable() -> None:
@@ -404,6 +424,12 @@ REFUSALS = [
         id="credential-env-https-proxy",
     ),
     pytest.param(
+        _with_grant(credentials={"gh-token": {"env": "HTTP_PROXY"}}),
+        "git.clone.credentials.gh-token.env must not be 'HTTP_PROXY', "
+        "which the egress proxy sets",
+        id="credential-env-http-proxy",
+    ),
+    pytest.param(
         _with_grant(credentials={"gh-token": {"env": "AGENT_PROXY_ROOTS"}}),
         "git.clone.credentials.gh-token.env must not be 'AGENT_PROXY_ROOTS', "
         "which the core sets",
@@ -455,6 +481,12 @@ ENV_REFUSALS = [
         "scopes.dev.grants.git.clone.env must not name 'HTTPS_PROXY', "
         "which the egress proxy sets",
         id="grant-env-https-proxy",
+    ),
+    pytest.param(
+        {"HTTP_PROXY": "http://elsewhere:1080"},
+        "scopes.dev.grants.git.clone.env must not name 'HTTP_PROXY', "
+        "which the egress proxy sets",
+        id="grant-env-http-proxy",
     ),
     pytest.param(
         {"AGENT_PROXY_ROOTS": "[]"},
@@ -927,6 +959,17 @@ PROVIDED_REFUSALS = [
         id="credential-env-reserved",
     ),
     pytest.param(
+        _with_provided(credentials={"app-key": {"env": "HTTP_PROXY"}}),
+        f"{PROVIDED}.credentials.app-key.env must not be 'HTTP_PROXY', "
+        "which the egress proxy sets",
+        id="credential-env-http-proxy",
+    ),
+    pytest.param(
+        _with_provided(env={"HTTP_PROXY": "http://elsewhere:1080"}),
+        f"{PROVIDED}.env must not name 'HTTP_PROXY', which the egress proxy sets",
+        id="env-http-proxy",
+    ),
+    pytest.param(
         _with_provided(env={"AGENT_PROXY_ROOTS": "[]"}),
         f"{PROVIDED}.env must not name 'AGENT_PROXY_ROOTS', which the core sets",
         id="env-reserved",
@@ -996,4 +1039,205 @@ def test_load_config_reports_every_provided_credential_failure_together(
         f"{PROVIDED}.provider: plugin 'github-app' is not in plugins",
         f"{PROVIDED}.domains: 'a.io' is named more than once",
         f"{PROVIDED}.max_age must be longer than refresh_before 0:10:00, got 0:01:00",
+    )
+
+
+GRANT = "scopes.dev.grants.git.clone"
+ACCEPTED_CIDRS = ["169.254.169.254/32", "10.0.0.0/8", "2001:db8::/32"]
+
+
+def _grant_cidrs(tmp_path: Path, document: object) -> list[str]:
+    return _load(tmp_path, document).scopes["dev"].grants["git.clone"].cidrs
+
+
+def _provided_cidrs(tmp_path: Path, document: object) -> list[str]:
+    return _load(tmp_path, document).provided_credentials["app-token"].cidrs
+
+
+CIDR_READERS = [
+    pytest.param(_with_grant, _grant_cidrs, id="grant"),
+    pytest.param(_with_provided, _provided_cidrs, id="provided"),
+]
+CIDR_LOCATIONS = [
+    pytest.param(_with_grant, GRANT, id="grant"),
+    pytest.param(_with_provided, PROVIDED, id="provided"),
+]
+
+
+@pytest.mark.parametrize(("document_with", "cidrs_of"), CIDR_READERS)
+def test_load_config_leaves_omitted_cidrs_empty(
+    tmp_path: Path,
+    document_with: Callable[..., dict[str, object]],
+    cidrs_of: Callable[[Path, object], list[str]],
+) -> None:
+    """A grant or entry without cidrs loads with none, as before the field existed."""
+    assert cidrs_of(tmp_path, document_with()) == []
+
+
+@pytest.mark.parametrize(("document_with", "cidrs_of"), CIDR_READERS)
+def test_load_config_returns_the_cidrs_as_written(
+    tmp_path: Path,
+    document_with: Callable[..., dict[str, object]],
+    cidrs_of: Callable[[Path, object], list[str]],
+) -> None:
+    """The metadata address, a private range, and an IPv6 range load as written."""
+    assert cidrs_of(tmp_path, document_with(cidrs=ACCEPTED_CIDRS)) == ACCEPTED_CIDRS
+
+
+CIDR_REFUSALS = [
+    pytest.param(
+        ["github.com"],
+        "cidrs.0 must be an IPv4 or IPv6 network, got 'github.com'",
+        id="hostname",
+    ),
+    pytest.param(
+        ["10.0.0.0/33"],
+        "cidrs.0 must be an IPv4 or IPv6 network, got '10.0.0.0/33'",
+        id="prefix-too-long",
+    ),
+    pytest.param(
+        [""], "cidrs.0 must be an IPv4 or IPv6 network, got ''", id="empty-string"
+    ),
+    pytest.param(
+        [42],
+        "cidrs.0: Input should be a valid string, got 42",
+        id="not-a-string",
+    ),
+    pytest.param(
+        ["10.0.0.1/8"],
+        "cidrs.0 must have no host bits set, as in '10.0.0.0/8', got '10.0.0.1/8'",
+        id="host-bits-set",
+    ),
+    pytest.param(
+        ["fe80::%eth0/64"],
+        "cidrs.0 must carry no IPv6 zone, as in 'fe80::/64', got 'fe80::%eth0/64'",
+        id="ipv6-zone",
+    ),
+    pytest.param(
+        ["fe80::1%eth0/64"],
+        "cidrs.0 must carry no IPv6 zone, as in 'fe80::/64', got 'fe80::1%eth0/64'",
+        id="ipv6-zone-and-host-bits",
+    ),
+    pytest.param(
+        ["2001:db8::0/32"],
+        "cidrs.0 must be written '2001:db8::/32', got '2001:db8::0/32'",
+        id="not-canonical",
+    ),
+    pytest.param(
+        ["10.0.0.5"],
+        "cidrs.0 must be written '10.0.0.5/32', got '10.0.0.5'",
+        id="bare-address",
+    ),
+    pytest.param(
+        ["10.0.0.0/8", "192.168.0.0/16", "10.0.0.0/8"],
+        "cidrs.2 must not repeat entry 0, got '10.0.0.0/8'",
+        id="repeated",
+    ),
+    pytest.param(
+        ["0.0.0.0/0"],
+        "cidrs.0 must not overlap '127.0.0.0/8', which stays denied, got '0.0.0.0/0'",
+        id="every-ipv4-address",
+    ),
+    pytest.param(
+        ["::/0"],
+        "cidrs.0 must not overlap 'fd00:ec2::254/128', which stays denied, got '::/0'",
+        id="every-ipv6-address",
+    ),
+    pytest.param(
+        ["127.0.0.1/32"],
+        "cidrs.0 must not overlap '127.0.0.0/8', which stays denied, "
+        "got '127.0.0.1/32'",
+        id="inside-loopback",
+    ),
+    pytest.param(
+        ["::1/128"],
+        "cidrs.0 must not overlap '::1/128', which stays denied, got '::1/128'",
+        id="ipv6-loopback",
+    ),
+    pytest.param(
+        ["fd00:ec2::/32"],
+        "cidrs.0 must not overlap 'fd00:ec2::254/128', which stays denied, "
+        "got 'fd00:ec2::/32'",
+        id="around-ipv6-metadata",
+    ),
+    pytest.param(
+        ["fd20:ce::254/128"],
+        "cidrs.0 must not overlap 'fd20:ce::254/128', which stays denied, "
+        "got 'fd20:ce::254/128'",
+        id="ipv6-metadata",
+    ),
+    pytest.param(
+        ["::ffff:10.0.0.0/104"],
+        "cidrs.0 must not overlap the IPv4-mapped block '::ffff:0.0.0.0/96', "
+        "got '::ffff:10.0.0.0/104'",
+        id="ipv4-mapped",
+    ),
+    pytest.param(
+        ["0.0.0.0/32"],
+        "cidrs.0 must not overlap the unspecified-address range '0.0.0.0/8', "
+        "got '0.0.0.0/32'",
+        id="ipv4-unspecified-address",
+    ),
+    pytest.param(
+        ["0.0.0.0/8"],
+        "cidrs.0 must not overlap the unspecified-address range '0.0.0.0/8', "
+        "got '0.0.0.0/8'",
+        id="ipv4-unspecified-range",
+    ),
+    pytest.param(
+        ["0.0.0.0/5"],
+        "cidrs.0 must not overlap the unspecified-address range '0.0.0.0/8', "
+        "got '0.0.0.0/5'",
+        id="around-ipv4-unspecified-range",
+    ),
+    pytest.param(
+        ["::/128"],
+        "cidrs.0 must not overlap the unspecified-address range '::/128', got '::/128'",
+        id="ipv6-unspecified-address",
+    ),
+]
+
+
+@pytest.mark.parametrize(("cidrs", "expected"), CIDR_REFUSALS)
+@pytest.mark.parametrize(("document_with", "where"), CIDR_LOCATIONS)
+def test_load_config_refuses_a_bad_cidr(
+    tmp_path: Path,
+    document_with: Callable[..., dict[str, object]],
+    where: str,
+    cidrs: list[object],
+    expected: str,
+) -> None:
+    """Each bad entry is one failure, naming its location in the grant or entry."""
+    error = _refusal(tmp_path, document_with(cidrs=cidrs))
+
+    assert error.errors == _errors(tmp_path, f"{where}.{expected}")
+
+
+def test_load_config_names_each_bad_cidr_on_its_own_line(tmp_path: Path) -> None:
+    """Three bad entries among good ones are three failures, in list order."""
+    document = _with_grant(
+        cidrs=["10.0.0.1/8", "10.0.0.0/8", "github.com", "127.0.0.0/8"]
+    )
+
+    assert _refusal(tmp_path, document).errors == _errors(
+        tmp_path,
+        f"{GRANT}.cidrs.0 must have no host bits set, as in '10.0.0.0/8', "
+        "got '10.0.0.1/8'",
+        f"{GRANT}.cidrs.2 must be an IPv4 or IPv6 network, got 'github.com'",
+        f"{GRANT}.cidrs.3 must not overlap '127.0.0.0/8', which stays denied, "
+        "got '127.0.0.0/8'",
+    )
+
+
+def test_load_config_reports_a_bad_cidr_beside_the_other_rule_failures(
+    tmp_path: Path,
+) -> None:
+    """A repeated domain and a bad CIDR in one grant are both reported."""
+    document = _with_grant(domains=["a.io", "a.io"], cidrs=["0.0.0.0/0"])
+
+    assert _refusal(tmp_path, document).errors == _errors(
+        tmp_path,
+        f"{GRANT}.domains: 'a.io' is named more than once",
+        f"{GRANT}.cidrs.0 must not overlap '127.0.0.0/8', which stays denied, "
+        "got '0.0.0.0/0'",
     )

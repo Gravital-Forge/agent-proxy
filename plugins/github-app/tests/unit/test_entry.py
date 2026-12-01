@@ -26,6 +26,8 @@ def inputs(monkeypatch: pytest.MonkeyPatch, pkcs1_key: GeneratedKey) -> Generate
     """Set both IDs, and point the key path at the PKCS#1 test key."""
     monkeypatch.setenv("GITHUB_APP_ID", APP_ID)
     monkeypatch.setenv("GITHUB_INSTALLATION_ID", INSTALLATION_ID)
+    for name in ("GITHUB_TOKEN_REPOSITORIES", "GITHUB_TOKEN_PERMISSIONS"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(app_jwt, "KEY_PATH", str(pkcs1_key.private))
     return pkcs1_key
 
@@ -110,6 +112,234 @@ def test_an_id_that_is_not_digits_fails_before_any_request(
         f"{PREFIX}{name} is not a string of digits: {value!r}\n",
     )
     assert transport.seen == []
+
+
+REPOSITORIES = "GITHUB_TOKEN_REPOSITORIES"
+PERMISSIONS = "GITHUB_TOKEN_PERMISSIONS"
+
+
+def _body(transport: FakeTransport) -> dict[str, object]:
+    [request] = transport.seen
+    assert request.data is not None
+    return json.loads(request.data)
+
+
+def test_no_narrowing_variable_sends_an_empty_body(
+    inputs: GeneratedKey,
+    transport: FakeTransport,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With neither variable set, the POST has no body and no content type."""
+    _run(capsys)
+
+    [request] = transport.seen
+    assert request.data == b""
+    assert "Content-type" not in request.headers
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "body"),
+    [
+        (REPOSITORIES, "one,two", {"repositories": ["one", "two"]}),
+        (
+            REPOSITORIES,
+            " one , two.x ,_y-z ",
+            {"repositories": ["one", "two.x", "_y-z"]},
+        ),
+        (REPOSITORIES, "a" * 100, {"repositories": ["a" * 100]}),
+        (REPOSITORIES, "...", {"repositories": ["..."]}),
+        (
+            PERMISSIONS,
+            "contents:read, pull_requests:write,metadata:admin",
+            {
+                "permissions": {
+                    "contents": "read",
+                    "pull_requests": "write",
+                    "metadata": "admin",
+                }
+            },
+        ),
+    ],
+)
+def test_one_narrowing_variable_alone_becomes_its_body_member(
+    inputs: GeneratedKey,
+    transport: FakeTransport,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+    body: dict[str, object],
+) -> None:
+    """Each variable puts its parsed items in the body, and nothing else."""
+    monkeypatch.setenv(name, value)
+
+    assert _run(capsys)[0] == 0
+    assert _body(transport) == body
+
+
+def test_both_narrowing_variables_make_one_body(
+    inputs: GeneratedKey,
+    transport: FakeTransport,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With both variables set, the body holds both members."""
+    monkeypatch.setenv(REPOSITORIES, "one,two")
+    monkeypatch.setenv(PERMISSIONS, "contents:read")
+
+    assert _run(capsys)[0] == 0
+    assert _body(transport) == {
+        "repositories": ["one", "two"],
+        "permissions": {"contents": "read"},
+    }
+    [request] = transport.seen
+    assert request.headers["Content-type"] == "application/json"
+
+
+def test_five_hundred_repository_names_are_accepted(
+    inputs: GeneratedKey,
+    transport: FakeTransport,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit is 500 names, so 500 pass."""
+    names = [f"repo{number}" for number in range(500)]
+    monkeypatch.setenv(REPOSITORIES, ",".join(names))
+
+    assert _run(capsys)[0] == 0
+    assert _body(transport) == {"repositories": names}
+
+
+REFUSED_NARROWINGS = [
+    pytest.param(
+        REPOSITORIES,
+        "",
+        f"{REPOSITORIES} is set but empty; unset it for no narrowing",
+        id="repositories-empty",
+    ),
+    pytest.param(
+        PERMISSIONS,
+        "",
+        f"{PERMISSIONS} is set but empty; unset it for no narrowing",
+        id="permissions-empty",
+    ),
+    pytest.param(
+        REPOSITORIES,
+        "  ",
+        f"{REPOSITORIES} is set but empty; unset it for no narrowing",
+        id="repositories-blank",
+    ),
+    pytest.param(
+        REPOSITORIES,
+        "one,,two",
+        f"{REPOSITORIES} holds an empty item: 'one,,two'",
+        id="repositories-empty-item",
+    ),
+    pytest.param(
+        REPOSITORIES,
+        "one,",
+        f"{REPOSITORIES} holds an empty item: 'one,'",
+        id="repositories-trailing-comma",
+    ),
+    pytest.param(
+        PERMISSIONS,
+        "contents:read, ,issues:read",
+        f"{PERMISSIONS} holds an empty item: 'contents:read, ,issues:read'",
+        id="permissions-empty-item",
+    ),
+    *(
+        pytest.param(
+            REPOSITORIES,
+            f"good,{item}",
+            f"{REPOSITORIES} item {item!r} is not a repository name: "
+            "use 1 to 100 of A-Z a-z 0-9 . _ - and not . or ..",
+            id=f"repositories-bad-name-{item[:10]!r}",
+        )
+        for item in [".", "..", "a/b", "owner/repo", "a b", "a" * 101, "é", "a\nb"]
+    ),
+    pytest.param(
+        REPOSITORIES,
+        "one,two,one",
+        f"{REPOSITORIES} repeats 'one'",
+        id="repositories-repeat",
+    ),
+    pytest.param(
+        REPOSITORIES,
+        ",".join(f"r{number}" for number in range(501)),
+        f"{REPOSITORIES} holds 501 names; GitHub allows at most 500",
+        id="repositories-too-many",
+    ),
+    *(
+        pytest.param(
+            PERMISSIONS,
+            item,
+            f"{PERMISSIONS} item {item!r} is not name:level",
+            id=f"permissions-bad-pair-{item!r}",
+        )
+        for item in ["contents", "contents:read:write", "contents=read"]
+    ),
+    *(
+        pytest.param(
+            PERMISSIONS,
+            item,
+            f"{PERMISSIONS} item {item!r} has a permission name outside [a-z_]+",
+            id=f"permissions-bad-name-{item!r}",
+        )
+        for item in [":read", "Contents:read", "pull-requests:read", "a1:read"]
+    ),
+    *(
+        pytest.param(
+            PERMISSIONS,
+            item,
+            f"{PERMISSIONS} item {item!r} has a level other than read, write, or admin",
+            id=f"permissions-bad-level-{item!r}",
+        )
+        for item in ["contents:", "contents:Read", "contents:owner", "contents:ro"]
+    ),
+    pytest.param(
+        PERMISSIONS,
+        "contents:read,issues:write,contents:write",
+        f"{PERMISSIONS} repeats the permission 'contents'",
+        id="permissions-repeat",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "value", "reason"), REFUSED_NARROWINGS)
+def test_a_bad_narrowing_variable_fails_before_the_key_is_read(
+    inputs: GeneratedKey,
+    transport: FakeTransport,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str,
+    value: str,
+    reason: str,
+) -> None:
+    """A refused value exits 1 with one line naming it, and sends nothing."""
+    monkeypatch.setattr(app_jwt, "KEY_PATH", str(tmp_path / "absent"))
+    monkeypatch.setenv(name, value)
+
+    assert _run(capsys) == (1, "", f"{PREFIX}{reason}\n")
+    assert transport.seen == []
+
+
+def test_githubs_refusal_of_a_narrowing_reaches_the_failure_line(
+    inputs: GeneratedKey,
+    transport: FakeTransport,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GitHub's 422 for a permission the App lacks prints through the answer path."""
+    monkeypatch.setenv(PERMISSIONS, "secrets:write")
+    message = "The permissions requested are not granted to this installation."
+    transport.answer = (422, {}, json.dumps({"message": message}).encode())
+
+    assert _run(capsys) == (
+        1,
+        "",
+        f"{PREFIX}POST {PATH} answered 422: {message}\n",
+    )
 
 
 def test_an_unreadable_key_fails_before_any_request(

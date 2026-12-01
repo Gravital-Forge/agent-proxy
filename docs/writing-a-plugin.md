@@ -121,9 +121,11 @@ those of every action, and does not state `input_schema`, `output_schema`, `argv
 
 Its inputs reach it through the cage alone: the stored credentials and the `env` of the provided
 credential's entry. The core owns the form of its output. No grant can name a provider action, so no
-agent sees it as a tool. `credentials` declares what the action expects, as for every action, and
-the provided credential's entry supplies each one, in the forms that
-[Provided credentials](reference.md#provided-credentials) gives.
+agent sees it as a tool. `credentials` declares what the action expects, as for every action. The
+core does not check the provided credential's entry against it: the entry supplies each declared
+credential, some of them, or none, in the forms that
+[Provided credentials](reference.md#provided-credentials) gives. So a provider must expect a cage
+that lacks a declared credential.
 
 A run succeeds when it exits 0 and its stdout, within the output cap, is one UTF-8 JSON object with
 these members and no other:
@@ -172,8 +174,8 @@ and command:
 - A script action's entrypoint is its `executable`, with no arguments. The script reads its input on
   stdin as one compact UTF-8 JSON object, then end of file.
 - A provider action's entrypoint is its `executable`, with no arguments. It reads `{}` on stdin,
-  then end of file. Its cage has no roots, and its credentials, `env`, `domains`, and timeout come
-  from the provided credential's entry in place of a grant.
+  then end of file. Its cage has no roots, and its credentials, `env`, `domains`, `cidrs`, and
+  timeout come from the provided credential's entry in place of a grant.
 
 The proxy's root verifier runs first in every cage, and then replaces itself with that entrypoint.
 So the action still runs as PID 1, with its argv, stdin, and environment unchanged. A bare
@@ -203,14 +205,19 @@ A script's stdout must decode as the manifest must, by the rules under
 under [A script action's result](reference.md#a-script-actions-result), and what an output over the
 cap does to a script under [Output past the cap](reference.md#output-past-the-cap).
 
-The cage's network follows the grant's `domains`, as [Egress](architecture.md#egress) gives.
+The cage's network follows the grant's `domains` and `cidrs`, as [Egress](architecture.md#egress)
+gives.
 
 - The cage reaches the web only through the proxy that `HTTPS_PROXY` names, so use a tool that
-  honours that variable. The proxy passes each host the grant names and refuses a host the grant
-  does not name.
-- The cage gets no proxy variable for plain HTTP.
-- The config reserves the name `HTTPS_PROXY`, as [A scope's grants](reference.md#a-scopes-grants)
-  gives.
+  honours that variable. The proxy passes each host the grant names, and each literal IP address
+  that a CIDR of the grant opens under the rules of the `cidrs` field in
+  [A scope's grants](reference.md#a-scopes-grants), and refuses any other.
+- A cage whose grant names a CIDR also gets `HTTP_PROXY` and `http_proxy`, set to the same proxy,
+  for plain HTTP to those addresses. curl reads only `http_proxy`; Python's urllib reads either. Any
+  other cage gets no proxy variable for plain HTTP.
+- The config reserves the names `HTTPS_PROXY` and `HTTP_PROXY`, as
+  [A scope's grants](reference.md#a-scopes-grants) gives. No `env` name can be `http_proxy`, because
+  an `env` name holds no lower-case letter.
 
 ## Checking a manifest
 

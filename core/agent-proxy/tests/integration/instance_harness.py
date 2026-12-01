@@ -57,13 +57,15 @@ def list_tools(url: str, token: str) -> list[str]:
     return asyncio.run(listing())
 
 
-def wait_for_mcp(client: DockerClient, name: str, port: int) -> str:
-    """Return the instance's MCP URL once it accepts a session.
+def wait_for_mcp(
+    client: DockerClient, name: str, port: int, host: str = "127.0.0.1"
+) -> str:
+    """Return the instance's MCP URL at host once it accepts a session.
 
     The test fails, with the container's log tail, when no session opens
     within SERVE_SECONDS.
     """
-    url = f"http://127.0.0.1:{port}/mcp"
+    url = f"http://{host}:{port}/mcp"
     deadline = time.monotonic() + SERVE_SECONDS
     while time.monotonic() < deadline:
         # The client reports a refused or dropped connection as RuntimeError.

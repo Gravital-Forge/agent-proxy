@@ -77,13 +77,14 @@ The prune needs `--all`, because without it a tagged image survives.
 - The core's integration tests, in `core/agent-proxy/tests/integration/`, run on a real rootless
   daemon. Their `conftest.py` builds the images the tests run, among them the test plugin, which it
   pushes to a throwaway registry container so that a test pulls it by digest; the egress probe; the
-  verifier; and the instance image, with a test variant built from
+  fake metadata service; the verifier; and the instance image, with a test variant built from
   `core/agent-proxy/tests/instance-image/` that sets the test label.
 - The transport test, `core/agent-proxy/tests/integration/test_transport.py`, starts the server and
   drives its MCP surface with a FastMCP client.
 - `core/agent-proxy/tests/test-plugin/` holds the source of the test plugin, and
   `core/agent-proxy/tests/egress-probe/` holds the source of the egress probe: the pinned Alpine
-  base with curl added.
+  base with curl added. `core/agent-proxy/tests/fake-imds/` holds the fake Azure metadata service
+  that the CIDR egress tests in `test_egress.py` run at `169.254.169.254`.
 - `core/agent-proxy/tests/test-plugin/setid-probe/` holds the setid probe, a Go program on the
   standard library alone, which a build stage of the test plugin's Dockerfile builds. The test
   plugin runs it as its `setid_probe` action. In the directory it is given, it tries each route to a

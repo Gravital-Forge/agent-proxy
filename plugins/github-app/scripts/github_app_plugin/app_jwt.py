@@ -1,8 +1,10 @@
-"""The App's JWT: RS256, signed with the App key through the openssl command."""
+"""The App's JWT: RS256, signed with the App key file or by another signer."""
 
 import base64
+import functools
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from github_app_plugin.errors import ProviderError
@@ -15,6 +17,8 @@ HEADER = {"alg": "RS256", "typ": "JWT"}
 ISSUED_BEFORE_SECONDS = 60
 EXPIRES_AFTER_SECONDS = 540
 
+type Signer = Callable[[bytes], bytes]
+
 
 def build_jwt(app_id: str, now: int, key_path: str) -> str:
     """Return the App's JWT for the Unix time now, signed with the key at key_path.
@@ -23,13 +27,24 @@ def build_jwt(app_id: str, now: int, key_path: str) -> str:
         ProviderError: the key cannot be read, openssl cannot run, or it
             cannot sign with the key.
     """
+    return sign_jwt(app_id, now, functools.partial(_sign, key_path=key_path))
+
+
+def sign_jwt(app_id: str, now: int, signer: Signer) -> str:
+    """Return the App's JWT for the Unix time now, with signer's signature.
+
+    The signer takes the JWT's signing input and returns its RS256 signature.
+
+    Raises:
+        ProviderError: the signer gives no signature.
+    """
     claims = {
         "iat": now - ISSUED_BEFORE_SECONDS,
         "exp": now + EXPIRES_AFTER_SECONDS,
         "iss": app_id,
     }
     signing_input = f"{_segment(HEADER)}.{_segment(claims)}"
-    signature = _sign(signing_input.encode(), key_path)
+    signature = signer(signing_input.encode())
     return f"{signing_input}.{base64url(signature)}"
 
 

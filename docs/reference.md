@@ -13,10 +13,10 @@ refused, and so is a merge key (`<<`), because an explicit key overrides a merge
 trace. The top level is a mapping, and every mapping the format defines refuses a field it does not
 name.
 
-No field has a default except `provided_credentials`, a grant's `timeout`, `memory`, and `env`, and
-a provided credential's `env`, `max_age`, and `timeout`. There are no scope-level defaults and no
-layering between files. Each grant states its own fields, so a grant reads correctly on its own, and
-repetition across grants and across instances is accepted.
+No field has a default except `provided_credentials`, a grant's `cidrs`, `timeout`, `memory`, and
+`env`, and a provided credential's `env`, `cidrs`, `max_age`, and `timeout`. There are no
+scope-level defaults and no layering between files. Each grant states its own fields, so a grant
+reads correctly on its own, and repetition across grants and across instances is accepted.
 
 ### Top-level fields
 
@@ -50,11 +50,33 @@ A grant has these fields:
   sweep of old overflow files never reaches a root, and no root is the agent's tree itself.
 - `domains` is required. It is a list, possibly empty, of the hosts the cage may reach. Each is a
   lower-case DNS name of two or more labels and at most 253 characters, with no wildcard. A grant
-  names each domain once. A grant with `domains: []` reaches no host.
+  names each domain once. A grant with `domains: []` and no `cidrs` reaches no host.
+- `cidrs` is optional, and defaults to an empty list. It is a list of the IPv4 and IPv6 networks the
+  cage may reach by literal IP address, such as `10.20.0.0/16` or `169.254.169.254/32`. An entry
+  matches only a request whose host is a literal IP address inside it, never a hostname that
+  resolves into it. A cage whose grant names a CIDR also gets a proxy for plain HTTP, as
+  [Egress](architecture.md#egress) gives. Each entry is refused when it:
+  - is not an IPv4 or IPv6 network;
+  - is an IPv6 network with a zone, such as `fe80::%eth0/64`;
+  - has host bits set, such as `10.0.0.1/8`;
+  - is not written as Python's `ipaddress` writes it, such as `2001:db8::0/32` for `2001:db8::/32`;
+  - repeats an earlier entry of the same list;
+  - overlaps a range that stays denied in every proxy: `127.0.0.0/8`, `::1/128`,
+    `fd00:ec2::254/128`, or `fd20:ce::254/128`. So `0.0.0.0/0` and `::/0` are refused;
+  - overlaps the IPv4-mapped block `::ffff:0:0/96`, through which a mapped form would reach a denied
+    IPv4 address;
+  - overlaps the unspecified-address range `0.0.0.0/8` or `::/128`. On Linux a connect to `0.0.0.0`
+    or `::` reaches the local host, so such an entry would get around the loopback deny.
+
+  Each refused entry gives one failure line, located by its index, such as
+  `scopes.dev-agent.grants.github.pr_view.cidrs.0`. The address `169.254.169.254`, the cloud
+  metadata service's, opens only for the exact entry `169.254.169.254/32`; a wider range that holds
+  it, such as `169.254.0.0/16`, leaves it denied.
 - `credentials` is required. It is a map, possibly empty, from a credential name to the way the cage
   receives that credential:
   - `{env: NAME}` sets the environment variable `NAME` to the credential's value. `NAME` follows the
-    rule for an `env` name below, and is neither `HTTPS_PROXY` nor `AGENT_PROXY_ROOTS`.
+    rule for an `env` name below, and is none of `HTTPS_PROXY`, `HTTP_PROXY`, and
+    `AGENT_PROXY_ROOTS`.
   - `{file: PATH}` mounts the credential read-only as the file `PATH`, for a tool that only reads a
     file. `PATH` is an absolute path beneath `/run/credentials/` with no `..` segment.
 
@@ -68,11 +90,12 @@ A grant has these fields:
   the limit. [The cage](architecture.md#the-cage) gives the cage's limits.
 - `env` is optional, and defaults to an empty map. It maps each name to a string that every cage
   under the grant receives as an environment variable. A name begins with an upper-case letter or
-  `_`, and holds only upper-case letters, digits, and `_`. It is neither `HTTPS_PROXY`,
-  `AGENT_PROXY_ROOTS`, nor a name that a credential of the same grant takes. A value holds no NUL.
-  The values are settings, not secrets: they live in the config file, and the credential store holds
-  none of them. Each plugin's README gives the settings it reads:
-  [git](../plugins/git/README.md#a-grant), [github](../plugins/github/README.md#a-grant),
+  `_`, and holds only upper-case letters, digits, and `_`. It is none of `HTTPS_PROXY`,
+  `HTTP_PROXY`, `AGENT_PROXY_ROOTS`, and a name that a credential of the same grant takes. The
+  egress proxy sets the first two, and the core sets the third. A value holds no NUL. The values are
+  settings, not secrets: they live in the config file, and the credential store holds none of them.
+  Each plugin's README gives the settings it reads: [git](../plugins/git/README.md#a-grant),
+  [github](../plugins/github/README.md#a-grant),
   [hcp-terraform](../plugins/hcp-terraform/README.md#a-grant), and
   [neon](../plugins/neon/README.md#a-grant).
 
@@ -113,6 +136,8 @@ An entry has these fields:
 - `env` is optional, and defaults to an empty map. It holds the provider's settings, under a grant's
   rules.
 - `domains` is required. It lists the hosts the provider's cage may reach, under a grant's rules.
+- `cidrs` is optional, and defaults to an empty list. It lists the networks the provider's cage may
+  reach by literal IP address, under a grant's rules.
 - `refresh_before` is required. It is a duration, in the form of a grant's `timeout`. A call runs
   the provider again when the cached value expires within `refresh_before`.
 - `max_age` is optional. It is a duration, in the same form, and is longer than `refresh_before`. A
@@ -323,8 +348,8 @@ grants first name it:
 - `root`, whose subject is a root's path.
 - `overflow_dir`, whose subject is the overflow directory.
 - `egress`, whose subject is an egress proxy's container name. The detail names the domains it
-  allows. The lists come from the grants, then from the provided credentials the grants name. A list
-  of no domains has no proxy, so it has no entry.
+  allows, then its CIDRs. The allowlists come from the grants, then from the provided credentials
+  the grants name. An allowlist of no domains and no CIDRs has no proxy, so it has no entry.
 - `plugin`, whose subject is a plugin's name.
 
 A failed check is an entry whose `ok` is false, in a normal result. It is not a refusal.

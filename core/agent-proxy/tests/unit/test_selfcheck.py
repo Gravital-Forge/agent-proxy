@@ -13,7 +13,7 @@ import requests
 
 from agent_proxy.config import Grant, InstanceConfig
 from agent_proxy.credentials import CredentialStore, unset_message
-from agent_proxy.egress import CageNetwork, list_key, network_name
+from agent_proxy.egress import Allowlist, CageNetwork, list_key, network_name
 from agent_proxy.errors import ProxyError
 from agent_proxy.plugins import DESCRIBE_TIMEOUT_SECONDS, CommandAction
 from agent_proxy.reload import Snapshot
@@ -95,11 +95,13 @@ def _grant(
     *,
     roots: tuple[str, ...] = (),
     domains: tuple[str, ...] = (),
+    cidrs: tuple[str, ...] = (),
     credentials: tuple[str, ...] = (),
 ) -> dict[str, object]:
     return {
         "roots": [{"path": path, "mode": "ro"} for path in roots],
         "domains": list(domains),
+        "cidrs": list(cidrs),
         "credentials": {
             name: {"env": f"CREDENTIAL_{index}"}
             for index, name in enumerate(credentials)
@@ -127,8 +129,8 @@ def _docker(proxies: Mapping[str, mock.MagicMock] | None = None) -> mock.MagicMo
     return client
 
 
-def _proxy_name(*domains: str) -> str:
-    return network_name(list_key(domains))
+def _proxy_name(*domains: str, cidrs: tuple[str, ...] = ()) -> str:
+    return network_name(list_key(Allowlist.of(domains, cidrs)))
 
 
 @pytest.fixture
@@ -253,12 +255,15 @@ def test_no_credential_value_appears_in_the_report(
 
 
 def _provided(
-    *inputs: str, domains: tuple[str, ...] = ("api.github.com",)
+    *inputs: str,
+    domains: tuple[str, ...] = ("api.github.com",),
+    cidrs: tuple[str, ...] = (),
 ) -> dict[str, object]:
     return {
         "provider": "github.issue",
         "credentials": {name: {"file": f"/run/credentials/{name}"} for name in inputs},
         "domains": list(domains),
+        "cidrs": list(cidrs),
         "refresh_before": "10m",
     }
 
@@ -380,6 +385,22 @@ def test_a_provided_credentials_domains_join_the_egress_checks(
     assert [entry.subject for entry in _entries(report, "egress")] == [
         _proxy_name("github.com"),
         _proxy_name("api.github.com"),
+    ]
+
+
+def test_a_provided_credentials_cidrs_join_the_egress_checks(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """An entry's CIDRs make its allowlist, even with no domains beside them."""
+    snapshot = tree.snapshot(
+        {"git.clone": _grant(credentials=("imds-token",))},
+        {"imds-token": _provided(domains=(), cidrs=("169.254.169.254/32",))},
+    )
+
+    report = _check(snapshot, store, runner)
+
+    assert [entry.subject for entry in _entries(report, "egress")] == [
+        _proxy_name(cidrs=("169.254.169.254/32",)),
     ]
 
 
@@ -541,6 +562,48 @@ def test_a_running_proxy_passes_and_names_its_domains(
     ]
 
 
+def test_a_running_proxy_names_its_cidrs_after_its_domains(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """The detail lists the sorted domains, then the sorted CIDRs."""
+    cidrs = ("169.254.169.254/32", "10.0.0.0/8")
+    name = _proxy_name("github.com", cidrs=cidrs)
+    client = _docker({name: _proxy("running")})
+    snapshot = tree.snapshot(
+        {"git.clone": _grant(domains=("github.com",), cidrs=cidrs)}
+    )
+
+    report = _check(snapshot, store, runner, client)
+
+    assert _entries(report, "egress") == [
+        CheckEntry(
+            check="egress",
+            subject=name,
+            ok=True,
+            detail="running; it allows github.com, 10.0.0.0/8, 169.254.169.254/32",
+        )
+    ]
+
+
+def test_an_absent_proxy_for_cidrs_alone_fails_naming_them(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """An allowlist of CIDRs alone has a proxy to check, like any other."""
+    name = _proxy_name(cidrs=("169.254.169.254/32",))
+    snapshot = tree.snapshot({"git.clone": _grant(cidrs=("169.254.169.254/32",))})
+
+    report = _check(snapshot, store, runner)
+
+    assert _entries(report, "egress") == [
+        CheckEntry(
+            check="egress",
+            subject=name,
+            ok=False,
+            detail=f"proxy {name!r} for 169.254.169.254/32 is not present",
+        )
+    ]
+
+
 def test_an_absent_proxy_fails(
     tree: Tree, store: CredentialStore, runner: FakeRunner
 ) -> None:
@@ -611,6 +674,26 @@ def test_domain_lists_come_once_each_compared_sorted_and_the_empty_list_none(
     assert [entry.subject for entry in _entries(report, "egress")] == [
         _proxy_name("a.io", "b.io"),
         _proxy_name("c.io"),
+    ]
+
+
+def test_allowlists_come_once_each_and_differ_by_their_cidrs(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """The same domains with other CIDRs are another allowlist, with its own proxy."""
+    snapshot = tree.snapshot(
+        {
+            "git.clone": _grant(domains=("a.io",)),
+            "git.fetch": _grant(domains=("a.io",), cidrs=("10.0.0.0/8", "1.0.0.0/8")),
+            "git.push": _grant(domains=("a.io",), cidrs=("1.0.0.0/8", "10.0.0.0/8")),
+        }
+    )
+
+    report = _check(snapshot, store, runner)
+
+    assert [entry.subject for entry in _entries(report, "egress")] == [
+        _proxy_name("a.io"),
+        _proxy_name("a.io", cidrs=("1.0.0.0/8", "10.0.0.0/8")),
     ]
 
 

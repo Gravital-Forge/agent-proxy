@@ -1,7 +1,7 @@
 import dataclasses
 import functools
 import threading
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import timedelta
 from pathlib import Path
@@ -13,7 +13,7 @@ from egress_fakes import RecordingEgress
 
 from agent_proxy.config import ConfigError, Grant, load_config
 from agent_proxy.credentials import unset_message
-from agent_proxy.egress import EgressError
+from agent_proxy.egress import Allowlist, EgressError
 from agent_proxy.plugins import (
     CommandAction,
     Manifest,
@@ -28,8 +28,9 @@ GIT_IMAGE = "ghcr.io/example/git@sha256:" + "a" * 64
 FS_IMAGE = "ghcr.io/example/fs@sha256:" + "b" * 64
 CREDENTIAL_NAMES = frozenset({"gh-token"})
 WAIT_SECONDS = 5
-OLD_DOMAINS = ("example.com",)
-NEW_DOMAINS = ("example.org",)
+OLD_ALLOWLIST = Allowlist.of(["example.com"])
+NEW_ALLOWLIST = Allowlist.of(["example.org"])
+METADATA_CIDR = "169.254.169.254/32"
 
 
 def _action(name: str, *, passthrough_args: bool = False) -> CommandAction:
@@ -103,8 +104,11 @@ def _clone_grant(snapshot: Snapshot) -> Grant:
     return snapshot.config.scopes["dev"].grants["git.clone"]
 
 
-def _egress_snapshot(tmp_path: Path, domains: tuple[str, ...], name: str) -> Snapshot:
-    grant = _grant() | {"domains": list(domains)}
+def _egress_snapshot(tmp_path: Path, allowlist: Allowlist, name: str) -> Snapshot:
+    grant = _grant() | {
+        "domains": list(allowlist.domains),
+        "cidrs": list(allowlist.cidrs),
+    }
     path = _write(tmp_path, _config({"git.clone": grant}), name)
     return build_snapshot(path, CREDENTIAL_NAMES, LOAD_BOTH)
 
@@ -470,18 +474,46 @@ def test_the_constructor_neither_ensures_nor_prunes(tmp_path: Path) -> None:
 
 def test_start_ensures_then_prunes_the_first_snapshots_lists(tmp_path: Path) -> None:
     """Start puts the built snapshot in force after ensuring and pruning its lists."""
-    first = _egress_snapshot(tmp_path, OLD_DOMAINS, "first.yaml")
+    first = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "first.yaml")
     egress = RecordingEgress()
 
     live = LiveConfig.start(lambda: first, egress)
 
     assert live.current is first
-    assert egress.calls == [("ensure", {OLD_DOMAINS}), ("prune", {OLD_DOMAINS})]
+    assert egress.calls == [("ensure", {OLD_ALLOWLIST}), ("prune", {OLD_ALLOWLIST})]
+
+
+def test_start_ensures_and_prunes_each_distinct_allowlist_of_grants_and_entries(
+    tmp_path: Path,
+) -> None:
+    """Grants and provider entries share an allowlist only when both lists match."""
+    grants = {
+        "git.clone": _grant() | {"domains": ["example.com"]},
+        "git.push": _grant()
+        | {"domains": ["example.com"], "cidrs": ["10.0.0.0/8", METADATA_CIDR]},
+    }
+    entries = {
+        "app-token": _provided("git.issue")
+        | {"domains": ["example.com"], "cidrs": [METADATA_CIDR, "10.0.0.0/8"]},
+        "imds-token": _provided("git.issue") | {"cidrs": [METADATA_CIDR]},
+    }
+    path = _write(tmp_path, _provided_config(grants, **entries))
+    snapshot = build_snapshot(path, CREDENTIAL_NAMES, LOAD_WITH_PROVIDER)
+    egress = RecordingEgress()
+
+    LiveConfig.start(lambda: snapshot, egress)
+
+    expected = {
+        Allowlist.of(["example.com"]),
+        Allowlist.of(["example.com"], ["10.0.0.0/8", METADATA_CIDR]),
+        Allowlist.of([], [METADATA_CIDR]),
+    }
+    assert egress.calls == [("ensure", expected), ("prune", expected)]
 
 
 def test_start_propagates_a_failed_ensure(tmp_path: Path) -> None:
     """An ensure that raises stops start with its error."""
-    first = _egress_snapshot(tmp_path, OLD_DOMAINS, "first.yaml")
+    first = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "first.yaml")
     egress = RecordingEgress(ensure_error=EgressError("network refused"))
 
     with pytest.raises(EgressError, match="network refused"):
@@ -490,12 +522,12 @@ def test_start_propagates_a_failed_ensure(tmp_path: Path) -> None:
 
 def test_reload_ensures_the_new_lists_before_current_changes(tmp_path: Path) -> None:
     """Inside ensure, current is still the old snapshot; the prune follows the swap."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     in_force_during_ensure: list[Snapshot] = []
 
     class ObservingEgress(RecordingEgress):
-        def ensure(self, lists: Iterable[Collection[str]]) -> None:
+        def ensure(self, lists: Iterable[Allowlist]) -> None:
             """Note the snapshot in force, then record the call."""
             in_force_during_ensure.append(live.current)
             super().ensure(lists)
@@ -508,12 +540,12 @@ def test_reload_ensures_the_new_lists_before_current_changes(tmp_path: Path) -> 
     (seen,) = in_force_during_ensure
     assert seen is old
     assert live.current is new
-    assert egress.calls == [("ensure", {NEW_DOMAINS}), ("prune", {NEW_DOMAINS})]
+    assert egress.calls == [("ensure", {NEW_ALLOWLIST}), ("prune", {NEW_ALLOWLIST})]
 
 
 def test_a_failed_build_keeps_current_and_still_prunes(tmp_path: Path) -> None:
     """A refused build ensures nothing, and the prune keeps the lists in force."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
     invalid = _write(tmp_path, _config({"git.rebase": _grant()}), "invalid.yaml")
@@ -524,13 +556,13 @@ def test_a_failed_build_keeps_current_and_still_prunes(tmp_path: Path) -> None:
         )
 
     assert live.current is old
-    assert egress.calls == [("prune", {OLD_DOMAINS})]
+    assert egress.calls == [("prune", {OLD_ALLOWLIST})]
 
 
 def test_a_failed_ensure_keeps_current_and_still_prunes(tmp_path: Path) -> None:
     """An ensure that raises refuses the reload; the prune drops the refused lists."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress(ensure_error=EgressError("proxy did not start"))
     live = LiveConfig(old, egress)
 
@@ -538,7 +570,7 @@ def test_a_failed_ensure_keeps_current_and_still_prunes(tmp_path: Path) -> None:
         live.reload(lambda: new)
 
     assert live.current is old
-    assert egress.calls == [("ensure", {NEW_DOMAINS}), ("prune", {OLD_DOMAINS})]
+    assert egress.calls == [("ensure", {NEW_ALLOWLIST}), ("prune", {OLD_ALLOWLIST})]
 
 
 class RecordingReloads:
@@ -603,8 +635,8 @@ def test_a_failed_build_calls_no_on_reload(tmp_path: Path) -> None:
 
 def test_a_failed_ensure_calls_no_on_reload(tmp_path: Path) -> None:
     """A reload whose egress cannot be made ready leaves the hook uncalled."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress(ensure_error=EgressError("proxy did not start"))
     reloads = RecordingReloads()
     live = LiveConfig(old, egress, on_reload=reloads)
@@ -651,8 +683,8 @@ def test_the_prune_after_a_swap_keeps_a_list_only_a_snapshot_in_use_names(
     tmp_path: Path,
 ) -> None:
     """A call holding the old snapshot keeps its list through the reload's prune."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
 
@@ -661,18 +693,21 @@ def test_the_prune_after_a_swap_keeps_a_list_only_a_snapshot_in_use_names(
 
         assert held is old
         assert egress.calls == [
-            ("ensure", {NEW_DOMAINS}),
-            ("prune", {OLD_DOMAINS, NEW_DOMAINS}),
+            ("ensure", {NEW_ALLOWLIST}),
+            ("prune", {OLD_ALLOWLIST, NEW_ALLOWLIST}),
         ]
 
 
 def test_the_last_use_of_a_retired_snapshot_prunes_its_list(tmp_path: Path) -> None:
     """The list stays until its snapshot's last use exits, then a prune drops it."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
-    after_reload = [("ensure", {NEW_DOMAINS}), ("prune", {OLD_DOMAINS, NEW_DOMAINS})]
+    after_reload = [
+        ("ensure", {NEW_ALLOWLIST}),
+        ("prune", {OLD_ALLOWLIST, NEW_ALLOWLIST}),
+    ]
 
     with live.use():
         with live.use():
@@ -680,12 +715,12 @@ def test_the_last_use_of_a_retired_snapshot_prunes_its_list(tmp_path: Path) -> N
         assert egress.calls == after_reload
 
     assert egress.wait_for_calls(3, WAIT_SECONDS)
-    assert egress.calls == [*after_reload, ("prune", {NEW_DOMAINS})]
+    assert egress.calls == [*after_reload, ("prune", {NEW_ALLOWLIST})]
 
 
 def test_a_use_of_the_snapshot_in_force_never_prunes_on_exit(tmp_path: Path) -> None:
     """Leaving a use of the snapshot in force makes no egress call."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
 
@@ -698,8 +733,8 @@ def test_a_use_of_the_snapshot_in_force_never_prunes_on_exit(tmp_path: Path) -> 
 
 def test_use_releases_its_snapshot_when_the_block_raises(tmp_path: Path) -> None:
     """A block that raises still ends its use, so its retired list is pruned."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
 
@@ -712,15 +747,15 @@ def test_use_releases_its_snapshot_when_the_block_raises(tmp_path: Path) -> None
         failing_call()
 
     assert egress.wait_for_calls(3, WAIT_SECONDS)
-    assert egress.calls[-1] == ("prune", {NEW_DOMAINS})
+    assert egress.calls[-1] == ("prune", {NEW_ALLOWLIST})
 
 
 def test_a_retired_use_returns_while_a_reload_is_in_flight_then_prunes(
     tmp_path: Path,
 ) -> None:
     """The last use's exit returns at once; its prune waits out the running reload."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
     held = threading.Event()
@@ -728,8 +763,8 @@ def test_a_retired_use_returns_while_a_reload_is_in_flight_then_prunes(
     build_started = threading.Event()
     release_build = threading.Event()
     after_first_reload = [
-        ("ensure", {NEW_DOMAINS}),
-        ("prune", {OLD_DOMAINS, NEW_DOMAINS}),
+        ("ensure", {NEW_ALLOWLIST}),
+        ("prune", {OLD_ALLOWLIST, NEW_ALLOWLIST}),
     ]
 
     def call() -> None:
@@ -758,16 +793,16 @@ def test_a_retired_use_returns_while_a_reload_is_in_flight_then_prunes(
     assert egress.wait_for_calls(5, WAIT_SECONDS)
     assert egress.calls == [
         *after_first_reload,
-        ("ensure", {NEW_DOMAINS}),
-        ("prune", {NEW_DOMAINS}),
-        ("prune", {NEW_DOMAINS}),
+        ("ensure", {NEW_ALLOWLIST}),
+        ("prune", {NEW_ALLOWLIST}),
+        ("prune", {NEW_ALLOWLIST}),
     ]
 
 
 def test_the_prune_on_exit_runs_on_a_thread_named_egress_prune(tmp_path: Path) -> None:
     """The last use of a retired snapshot leaves its prune to egress-prune."""
-    old = _egress_snapshot(tmp_path, OLD_DOMAINS, "old.yaml")
-    new = _egress_snapshot(tmp_path, NEW_DOMAINS, "new.yaml")
+    old = _egress_snapshot(tmp_path, OLD_ALLOWLIST, "old.yaml")
+    new = _egress_snapshot(tmp_path, NEW_ALLOWLIST, "new.yaml")
     egress = RecordingEgress()
     live = LiveConfig(old, egress)
 

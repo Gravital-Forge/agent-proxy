@@ -4,6 +4,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from types import MappingProxyType
 
 import docker
 import pytest
@@ -23,7 +24,7 @@ PLUGIN_DIR = Path(__file__).parents[2]
 PLUGIN_IMAGE_TAG = "apx-github-app-plugin:it"
 FAKE_API_DIR = Path(__file__).parents[1] / "fake-api"
 FAKE_API_IMAGE_TAG = "apx-github-app-fake-api:it"
-FAKE_API_ALIASES = ["api.github.com"]
+FAKE_API_ALIASES = ["api.github.com", "apxtest.vault.azure.net", "imds.test"]
 FAKE_API_START_SECONDS = 30
 VERIFIER_DIR = Path(__file__).parents[4] / "core" / "verifier"
 VERIFIER_BUILD_TAG = "apx-github-app-verifier-build:it"
@@ -32,6 +33,7 @@ MAX_CAGES = 4
 ACTION = "installation_token"
 CREDENTIAL_NAME = "github-app-key"
 KEY_PATH = "/run/credentials/github-app-key"
+NO_ENV: Mapping[str, str] = MappingProxyType({})
 
 
 @pytest.fixture(autouse=True)
@@ -176,16 +178,21 @@ def provide(
 
         def run(
             *,
-            signing_key: GeneratedKey,
             trusted_key: GeneratedKey,
             env: Mapping[str, str],
+            signing_key: GeneratedKey | None = None,
+            vault_key: GeneratedKey | None = None,
+            cage_env: Mapping[str, str] = NO_ENV,
         ) -> Provided:
             container = cleanup.enter_context(
-                _fake_api(docker_client, fake_api_image, trusted_key)
+                _fake_api(docker_client, fake_api_image, trusted_key, vault_key)
             )
             call_id = new_call_id()
             store = CredentialStore(tmp_path / f"credentials-{call_id}")
-            store.set(CREDENTIAL_NAME, signing_key.private)
+            credentials: dict[str, FileMount] = {}
+            if signing_key is not None:
+                store.set(CREDENTIAL_NAME, signing_key.private)
+                credentials[CREDENTIAL_NAME] = FileMount(file=KEY_PATH)
             (network_name,) = container.attrs["NetworkSettings"]["Networks"]
             outcome = CageRunner(docker_client, store, CageLimiter()).run(
                 CageCall(
@@ -195,13 +202,13 @@ def provide(
                     grant=Grant(
                         roots=[Root(path=str(fake_api_ca.parent), mode="ro")],
                         domains=[],
-                        credentials={CREDENTIAL_NAME: FileMount(file=KEY_PATH)},
+                        credentials=credentials,
                         env=dict(env),
                     ),
                     arguments={},
                     network=CageNetwork(
                         name=network_name,
-                        environment={"SSL_CERT_FILE": str(fake_api_ca)},
+                        environment={"SSL_CERT_FILE": str(fake_api_ca), **cage_env},
                     ),
                     overflow_dir=str(overflow_dir),
                     max_cages=MAX_CAGES,
@@ -214,12 +221,19 @@ def provide(
 
 @contextmanager
 def _fake_api(
-    client: DockerClient, image: str, trusted_key: GeneratedKey
+    client: DockerClient,
+    image: str,
+    trusted_key: GeneratedKey,
+    vault_key: GeneratedKey | None,
 ) -> Iterator[Container]:
     """Yield the fake, trusting trusted_key, on an internal network of its own.
 
-    Each run gets a new one, so its log holds only that run's requests.
+    Its Key Vault signs with vault_key, when given. Each run gets a new one,
+    so its log holds only that run's requests.
     """
+    environment = {"TRUSTED_PUBLIC_KEY": trusted_key.public.decode()}
+    if vault_key is not None:
+        environment["VAULT_PRIVATE_KEY"] = vault_key.private.decode()
     network = client.networks.create(
         f"apx-github-app-fake-{secrets.token_hex(4)}",
         internal=True,
@@ -235,7 +249,7 @@ def _fake_api(
                     aliases=FAKE_API_ALIASES
                 )
             },
-            environment={"TRUSTED_PUBLIC_KEY": trusted_key.public.decode()},
+            environment=environment,
             labels=TEST_LABELS,
         )
         try:

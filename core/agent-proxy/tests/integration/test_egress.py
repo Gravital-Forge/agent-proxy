@@ -1,6 +1,7 @@
 import contextlib
 import functools
 import ipaddress
+import json
 import secrets
 import shlex
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 import docker.errors
+import docker.types
 import pytest
 import yaml
 from conftest import remove_bridge
@@ -28,9 +30,22 @@ from agent_proxy.results import new_call_id
 from agent_proxy.runner import CageCall, CageLimiter, CageRunner
 
 TEST_LABELS = {"agent-proxy.test": "1"}
-COM = ("example.com",)
-ORG = ("example.org",)
-NET = ("example.net",)
+METADATA_CIDR = "169.254.169.254/32"
+COM = egress.Allowlist.of(["example.com"])
+ORG = egress.Allowlist.of(["example.org"])
+NET = egress.Allowlist.of(["example.net"])
+EMPTY = egress.Allowlist.of([])
+COM_AND_METADATA = egress.Allowlist.of(["example.com"], [METADATA_CIDR])
+METADATA_ONLY = egress.Allowlist.of([], [METADATA_CIDR])
+COM_AND_LINK_LOCAL = egress.Allowlist.of(["example.com"], ["169.254.0.0/16"])
+IMDS_SUBNET = "169.254.169.0/24"
+IMDS_ADDRESS = "169.254.169.254"
+METADATA_URL = (
+    f"http://{IMDS_ADDRESS}/metadata/identity/oauth2/token"
+    "?api-version=2018-02-01&resource=https://vault.azure.net"
+)
+METADATA_HEADER = "Metadata: true"
+FAKE_IMDS_START_SECONDS = 30
 COM_URL = "https://example.com/"
 ORG_URL = "https://example.org/"
 OUTSIDE_URL = "https://1.1.1.1/"
@@ -117,13 +132,13 @@ class _Bench:
         return helper.logs(stdout=True, stderr=False).decode()
 
     def run(
-        self, network: egress.CageNetwork, domains: Sequence[str], *lines: str
+        self, network: egress.CageNetwork, allowlist: egress.Allowlist, *lines: str
     ) -> list[str]:
         call = CageCall(
             call_id=new_call_id(),
             image=self.image,
             action=_shell("\n".join(lines)),
-            grant=_grant(domains),
+            grant=_grant(allowlist),
             arguments={},
             network=network,
             overflow_dir=str(self.overflow_dir),
@@ -131,8 +146,8 @@ class _Bench:
         )
         return str(self.runner.run(call).content["stdout"]).splitlines()
 
-    def run_on_list(self, domains: Sequence[str], *lines: str) -> list[str]:
-        return self.run(egress.cage_network(domains), domains, *lines)
+    def run_on_list(self, allowlist: egress.Allowlist, *lines: str) -> list[str]:
+        return self.run(egress.cage_network(allowlist), allowlist, *lines)
 
     def tear_down(self) -> None:
         # ExitStack runs its callbacks last-registered first, and runs every
@@ -177,6 +192,66 @@ def bench(
         created.tear_down()
 
 
+@dataclass(frozen=True)
+class _Imds:
+    network: Network
+    access_token: str
+
+
+@pytest.fixture
+def imds(bench: _Bench, fake_imds_image: str) -> _Imds:
+    """A fake metadata service at IMDS_ADDRESS on its network; bench removes both."""
+    network = bench.client.networks.create(
+        f"apx-it-imds-{secrets.token_hex(4)}",
+        driver="bridge",
+        internal=True,
+        ipam=docker.types.IPAMConfig(
+            pool_configs=[docker.types.IPAMPool(subnet=IMDS_SUBNET)]
+        ),
+        labels=TEST_LABELS,
+    )
+    bench.networks.append(network)
+    access_token = secrets.token_hex(16)
+    container = bench.client.containers.create(
+        fake_imds_image,
+        environment={"ACCESS_TOKEN": access_token},
+        network=network.name,
+        networking_config={
+            network.name: bench.client.api.create_endpoint_config(
+                ipv4_address=IMDS_ADDRESS
+            )
+        },
+        labels=TEST_LABELS,
+    )
+    bench.containers.append(container)
+    container.start()
+    _wait_for_serving(container)
+    return _Imds(network=network, access_token=access_token)
+
+
+def _wait_for_serving(container: Container) -> None:
+    """Return once the fake metadata service's log holds serving."""
+    deadline = time.monotonic() + FAKE_IMDS_START_SECONDS
+    while b"serving" not in container.logs():
+        if time.monotonic() >= deadline:
+            pytest.fail(
+                f"the fake metadata service printed no serving within "
+                f"{FAKE_IMDS_START_SECONDS} seconds; log {container.logs()!r}"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+def _ensure_beside_imds(
+    bench: _Bench, imds: _Imds, allowlist: egress.Allowlist
+) -> None:
+    """Start allowlist's proxy and connect it to the fake metadata service's network.
+
+    The proxy then reaches the fake, so any refusal comes from its rules.
+    """
+    bench.proxies.ensure([allowlist])
+    imds.network.connect(_list_name(allowlist))
+
+
 def _shell(script: str) -> CommandAction:
     return CommandAction(
         name="shell",
@@ -189,15 +264,26 @@ def _shell(script: str) -> CommandAction:
     )
 
 
-def _grant(domains: Sequence[str]) -> Grant:
+def _grant(allowlist: egress.Allowlist) -> Grant:
     return Grant.model_validate(
-        {"roots": [], "domains": list(domains), "credentials": {}}
+        {
+            "roots": [],
+            "domains": list(allowlist.domains),
+            "cidrs": list(allowlist.cidrs),
+            "credentials": {},
+        }
     )
 
 
 def _curl(url: str, *options: str) -> str:
     """Return a shell line that runs curl on url and prints its status pair."""
     return f"{shlex.join([*CURL, *options, url])}; echo"
+
+
+def _token_body() -> str:
+    """Return a shell line that prints the body of the metadata token answer."""
+    command = ["curl", "-sS", "--max-time", "20", "-H", METADATA_HEADER, METADATA_URL]
+    return f"{shlex.join(command)}; echo"
 
 
 def _keys(node: object) -> set[object]:
@@ -223,9 +309,9 @@ def _remove_network(network: Network) -> None:
         network.remove()
 
 
-def _list_name(domains: Sequence[str]) -> str:
-    """Return the name of a list's network and of its proxy."""
-    return egress.network_name(egress.list_key(domains))
+def _list_name(allowlist: egress.Allowlist) -> str:
+    """Return the name of an allowlist's network and of its proxy."""
+    return egress.network_name(egress.list_key(allowlist))
 
 
 def _container_status(client: DockerClient, name: str) -> str | None:
@@ -281,15 +367,16 @@ def _nc(port: int) -> str:
     )
 
 
-def _write_instance_config(path: Path, lists: Sequence[Sequence[str]]) -> Path:
-    """Write an instance config with one grant per domain list, and return path."""
+def _write_instance_config(path: Path, lists: Sequence[egress.Allowlist]) -> Path:
+    """Write an instance config with one grant per allowlist, and return path."""
     grants = {
         f"probe.list_{index}": {
             "roots": [],
-            "domains": list(domains),
+            "domains": list(allowlist.domains),
+            "cidrs": list(allowlist.cidrs),
             "credentials": {},
         }
-        for index, domains in enumerate(lists)
+        for index, allowlist in enumerate(lists)
     }
     document = {
         "agent_tree": AGENT_TREE,
@@ -327,9 +414,9 @@ def _wait_for_cage(client: DockerClient, network_name: str) -> None:
     )
 
 
-def _wait_for_list_pruned(client: DockerClient, domains: Sequence[str]) -> None:
-    """Return once a list's proxy container and network are both gone."""
-    name = _list_name(domains)
+def _wait_for_list_pruned(client: DockerClient, allowlist: egress.Allowlist) -> None:
+    """Return once an allowlist's proxy container and network are both gone."""
+    name = _list_name(allowlist)
     deadline = time.monotonic() + PRUNE_SECONDS
     while time.monotonic() < deadline:
         if _container_status(client, name) is None and not _network_exists(
@@ -338,7 +425,7 @@ def _wait_for_list_pruned(client: DockerClient, domains: Sequence[str]) -> None:
             return
         time.sleep(POLL_SECONDS)
     pytest.fail(
-        f"the proxy and network of list {list(domains)!r} were not pruned"
+        f"the proxy and network of allowlist {allowlist!r} were not pruned"
         f" within {PRUNE_SECONDS} seconds"
     )
 
@@ -365,11 +452,11 @@ def test_a_cage_reaches_its_lists_domain_and_is_refused_another(
 
 def test_an_empty_list_cage_has_no_route_out(bench: _Bench) -> None:
     """No proxy variable, and no connection directly, via egress, or to an IP."""
-    bench.proxies.ensure([()])
-    network = egress.cage_network(())
+    bench.proxies.ensure([EMPTY])
+    network = egress.cage_network(EMPTY)
 
     lines = bench.run_on_list(
-        (),
+        EMPTY,
         "if env | grep -q HTTPS_PROXY; then echo proxy=set; else echo proxy=unset; fi",
         _curl(COM_URL),
         _curl(COM_URL, "--proxy", PROXY_URL),
@@ -407,7 +494,7 @@ def test_a_cage_reaches_no_other_lists_proxy(bench: _Bench) -> None:
 def test_a_direct_connection_to_an_outside_address_fails(bench: _Bench) -> None:
     """The example.com cage gets no connection to 1.1.1.1; a plain-bridge cage does."""
     bench.proxies.ensure([COM])
-    [control] = bench.run(bench.plain_bridge(), (), _curl(OUTSIDE_URL))
+    [control] = bench.run(bench.plain_bridge(), EMPTY, _curl(OUTSIDE_URL))
     if control.startswith("000 "):
         pytest.fail(
             f"inconclusive: a cage on a plain bridge got {control!r} from "
@@ -470,6 +557,62 @@ def test_a_dropped_lists_proxy_goes_after_its_last_cage(
 
     _wait_for_list_pruned(bench.client, ORG)
     assert _container_status(bench.client, _list_name(COM)) == "running"
+
+
+def test_a_cidr_cage_gets_a_metadata_token_through_its_http_proxy(
+    bench: _Bench, imds: _Imds
+) -> None:
+    """The cage gets the fake's token, which the fake gives only with the header."""
+    _ensure_beside_imds(bench, imds, COM_AND_METADATA)
+
+    lines = bench.run_on_list(
+        COM_AND_METADATA,
+        _curl(METADATA_URL),
+        _curl(METADATA_URL, "-H", METADATA_HEADER),
+        _token_body(),
+    )
+
+    assert lines[:2] == ["400 000", "200 000"]
+    assert json.loads(lines[2])["access_token"] == imds.access_token
+
+
+def test_a_cidr_only_cage_reaches_the_metadata_address(
+    bench: _Bench, imds: _Imds
+) -> None:
+    """An allowlist with no domains still gets a proxy, and its cage an http_proxy."""
+    _ensure_beside_imds(bench, imds, METADATA_ONLY)
+
+    pairs = bench.run_on_list(METADATA_ONLY, _curl(METADATA_URL, "-H", METADATA_HEADER))
+
+    assert pairs == ["200 000"]
+
+
+def test_a_cage_without_cidrs_has_no_plain_http_route(
+    bench: _Bench, imds: _Imds
+) -> None:
+    """No http_proxy, so no route; through the proxy by name, the allowlist refuses."""
+    _ensure_beside_imds(bench, imds, COM)
+
+    pairs = bench.run_on_list(
+        COM,
+        _curl(METADATA_URL, "-H", METADATA_HEADER),
+        _curl(METADATA_URL, "-H", METADATA_HEADER, "--proxy", PROXY_URL),
+    )
+
+    assert pairs == [NO_ROUTE, "403 000"]
+
+
+def test_a_broader_range_leaves_the_metadata_address_denied(
+    bench: _Bench, imds: _Imds
+) -> None:
+    """169.254.0.0/16 passes the allowlist, but the default deny list refuses it."""
+    _ensure_beside_imds(bench, imds, COM_AND_LINK_LOCAL)
+
+    pairs = bench.run_on_list(
+        COM_AND_LINK_LOCAL, _curl(METADATA_URL, "-H", METADATA_HEADER)
+    )
+
+    assert pairs == ["502 000"]
 
 
 def test_iron_proxy_ignores_a_rules_source_ip(bench: _Bench) -> None:

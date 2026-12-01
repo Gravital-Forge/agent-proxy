@@ -13,6 +13,7 @@ from docker import DockerClient
 from agent_proxy.config import Grant, InstanceConfig, ProvidedCredential, Root
 from agent_proxy.credentials import CredentialStore, unset_message
 from agent_proxy.egress import (
+    Allowlist,
     CageNetwork,
     EgressError,
     list_key,
@@ -136,18 +137,17 @@ class SelfCheck:
         provided: Mapping[str, ProvidedCredential],
     ) -> Iterator[CheckEntry]:
         named = (
-            *(grant.domains for grant in grants.values()),
-            *(entry.domains for entry in provided.values()),
+            *(Allowlist.of(grant.domains, grant.cidrs) for grant in grants.values()),
+            *(Allowlist.of(entry.domains, entry.cidrs) for entry in provided.values()),
         )
-        lists = dict.fromkeys(tuple(sorted(domains)) for domains in named if domains)
-        for domains in lists:
-            yield self._egress_check(domains)
+        for allowlist in dict.fromkeys(allowlist for allowlist in named if allowlist):
+            yield self._egress_check(allowlist)
 
-    def _egress_check(self, domains: tuple[str, ...]) -> CheckEntry:
-        name = network_name(list_key(domains))
-        allowed = ", ".join(domains)
+    def _egress_check(self, allowlist: Allowlist) -> CheckEntry:
+        name = network_name(list_key(allowlist))
+        allowed = ", ".join((*allowlist.domains, *allowlist.cidrs))
         try:
-            status = proxy_status(self._client, domains)
+            status = proxy_status(self._client, allowlist)
         except EgressError as error:
             return CheckEntry(check="egress", subject=name, ok=False, detail=str(error))
         if status == "running":

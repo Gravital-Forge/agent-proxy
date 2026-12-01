@@ -25,13 +25,13 @@ def pkcs8_key(tmp_path_factory: pytest.TempPathFactory) -> GeneratedKey:
 
 @pytest.fixture
 def transport(monkeypatch: pytest.MonkeyPatch) -> FakeTransport:
-    """Put a FakeTransport in every opener, and clear the proxies."""
+    """Put a FakeTransport and its plain handler in every opener; clear the proxies."""
     fake = FakeTransport()
     build_opener = urllib.request.build_opener
     monkeypatch.setattr(
         urllib.request,
         "build_opener",
-        lambda *handlers: build_opener(*handlers, fake),
+        lambda *handlers: build_opener(*handlers, fake, fake.plain),
     )
     for name in PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)

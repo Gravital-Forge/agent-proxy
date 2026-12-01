@@ -9,6 +9,7 @@ updates:
       - "/core/docker"
       - "/core/verifier"
       - "/core/agent-proxy/tests/egress-probe"
+      - "/core/agent-proxy/tests/fake-imds"
       - "/core/agent-proxy/tests/test-plugin"
       - "/plugins/*"
       - "/plugins/*/tests/fake-api"

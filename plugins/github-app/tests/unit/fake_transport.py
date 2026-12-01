@@ -1,4 +1,4 @@
-"""A fake HTTPS transport for urllib, which the unit tests put in every opener."""
+"""A fake HTTP and HTTPS transport, which the unit tests put in every urllib opener."""
 
 import http
 import io
@@ -23,7 +23,8 @@ class FakeTransport(urllib.request.HTTPSHandler):
     """An HTTPS handler that sends one set answer and records each request.
 
     The answer is a status, headers, and body, or a function of the request
-    that returns them.
+    that returns them. Its plain handler fakes plain HTTP with the same
+    answer, failure, and record.
     """
 
     def __init__(self) -> None:
@@ -36,8 +37,13 @@ class FakeTransport(urllib.request.HTTPSHandler):
         )
         self.seen: list[urllib.request.Request] = []
         self.failure: urllib.error.URLError | None = None
+        self.plain = FakePlainTransport(self)
 
     def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
+        """Answer req as respond does."""
+        return self.respond(req)
+
+    def respond(self, req: urllib.request.Request) -> urllib.response.addinfourl:
         """Record req, then raise the failure or send the answer."""
         self.seen.append(req)
         if self.failure is not None:
@@ -58,3 +64,20 @@ class FakeTransport(urllib.request.HTTPSHandler):
         """Return the Authorization header of the one request seen."""
         [request] = self.seen
         return request.headers["Authorization"]
+
+
+class FakePlainTransport(urllib.request.HTTPHandler):
+    """A plain-HTTP handler that answers through its FakeTransport.
+
+    It subclasses HTTPHandler, so build_opener drops urllib's own one and no
+    plain request dials a real address.
+    """
+
+    def __init__(self, transport: FakeTransport) -> None:
+        """Answer through transport."""
+        super().__init__()
+        self.transport = transport
+
+    def http_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
+        """Record req, then raise the failure or send the answer."""
+        return self.transport.respond(req)

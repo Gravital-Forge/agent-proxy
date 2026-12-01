@@ -21,13 +21,15 @@ These terms carry one meaning each through the code and the documents.
 
 - **Operator** — the person who runs an instance: who writes its config, stores its credentials, and
   mints its tokens.
-- **Instance** — one running agent-proxy serving exactly one agent user. Every agent gets its own
-  instance; nothing is shared between instances.
+- **Instance** — one running agent-proxy, with its own config, service user, daemon, and state. It
+  serves one agent user, as provisioning sets it up, or several developers, each through a scope of
+  their own, as [One instance for many developers](deployment.md#one-instance-for-many-developers)
+  gives. Nothing is shared between instances.
 - **Scope** — a named policy in the instance's config file (for example `dev-agent`): the complete
   list of grants a token holding it may use.
 - **Token** — a bearer secret that names exactly one scope. It carries no policy of its own.
 - **Grant** — one entry in a scope: an action, plus that action's roots, domains, and credentials,
-  an optional timeout override, an optional memory limit, and an optional `env`.
+  optional CIDRs, an optional timeout override, an optional memory limit, and an optional `env`.
 - **Action** — one operation a plugin offers, of one of three kinds:
   - a **command** action runs a fixed argv prefix at subcommand granularity (`gh pr create`, never
     bare `gh`), extended by typed parameters;
@@ -42,15 +44,18 @@ These terms carry one meaning each through the code and the documents.
 - **Manifest** — the JSON a plugin image's `describe` entrypoint prints.
   [The manifest](writing-a-plugin.md#the-manifest) gives its members and rules.
 - **Cage** — the short-lived container one action call runs in, built from its grant: only the
-  grant's roots mounted, only the grant's domains reachable, only the grant's credentials present. A
-  provider run's cage is built from its `provided_credentials` entry in the same way.
-- **Egress proxy** — an iron-proxy container serving one distinct domain list.
+  grant's roots mounted, only the grant's domains and CIDRs reachable, only the grant's credentials
+  present. A provider run's cage is built from its `provided_credentials` entry in the same way.
+- **Allowlist** — what one grant or one provided credential lets its cage reach: its domains and its
+  CIDRs.
+- **Egress proxy** — an iron-proxy container serving one distinct allowlist.
 
 ## The call path
 
-The instance is an MCP server over the Streamable HTTP transport, at `/mcp` on a loopback port that
-is unique to the instance. The agent's MCP client sends its token as `Authorization: Bearer <token>`
-(`core/agent-proxy/agent_proxy/mcp.py`).
+The instance is an MCP server over the Streamable HTTP transport, at `/mcp` on a port that is unique
+to the instance, published on the address the start script binds: loopback unless the operator names
+another, as [The instance](#the-instance) gives. The agent's MCP client sends its token as
+`Authorization: Bearer <token>` (`core/agent-proxy/agent_proxy/mcp.py`).
 
 A listing returns the self-check tool and one tool for each grant of the token's scope in the config
 in force, sorted by name, each named as [A scope's grants](reference.md#a-scopes-grants) gives. A
@@ -216,29 +221,50 @@ that keeps a directory's setgid bit fails too, as
 
 ## Egress
 
-The instance runs one egress proxy for each distinct domain list across its grants and its provided
-credentials (`core/agent-proxy/agent_proxy/egress.py`).
+The instance runs one egress proxy for each distinct allowlist across its grants and its provided
+credentials (`core/agent-proxy/agent_proxy/egress.py`). An allowlist is the pair of a domain list
+and a CIDR list, each sorted (`Allowlist` in `egress.py`), so two grants share a proxy only when
+both lists match.
 
-- A proxy is named for its list: `apx-egress-` and the first 16 hex digits of the SHA-256 of the
-  sorted list, so two grants that name the same domains in any order share one proxy. The proxy sits
-  on its own internal Docker network of the same name, under the network alias `egress`. Every proxy
-  also joins one shared bridge, `apx-egress-bridge`, which is its only route out.
-- A cage joins its grant's network and gets `HTTPS_PROXY=http://egress:1080`. A process that ignores
-  that variable has no route out. A grant with `domains: []` gets an internal network with no proxy,
-  and so no egress at all.
-- A cage reaches only the proxy's tunnel listener, on port 1080, where CONNECT requests arrive.
-  Every other listener (DNS, plain HTTP, TLS, and metrics) binds loopback inside the proxy. The
-  config has no management block, so the management listener stays off.
+- A proxy is named for its allowlist: `apx-egress-` and the first 16 hex digits of the SHA-256 of
+  the sorted domains followed by the sorted CIDRs, one to a line. So two grants that name the same
+  domains and CIDRs in any order share one proxy, and an allowlist with no CIDRs keys as its domain
+  list alone. No domain holds the `/` that every CIDR holds, so one key names one allowlist. The
+  proxy sits on its own internal Docker network of the same name, under the network alias `egress`.
+  Every proxy also joins one shared bridge, `apx-egress-bridge`, which is its only route out.
+- A cage joins its allowlist's network and gets `HTTPS_PROXY=http://egress:1080`. A cage whose
+  allowlist holds a CIDR also gets `HTTP_PROXY` and `http_proxy`, set to the same URL, because a
+  literal IP address is often reached over plain HTTP, and curl reads only the lower-case name. A
+  cage with no CIDRs gets no proxy variable for plain HTTP. A process that ignores the variables has
+  no route out. An allowlist with no domains and no CIDRs gets an internal network with no proxy,
+  and so no egress at all. An allowlist with CIDRs and no domains still gets a proxy.
+- A cage reaches only the proxy's tunnel listener, on port 1080, where CONNECT requests and
+  absolute-form plain-HTTP requests arrive, both under the same allowlist. Every other listener
+  (DNS, plain HTTP, TLS, and metrics) binds loopback inside the proxy. The config has no management
+  block, so the management listener stays off.
 - TLS passes through by SNI with `tls.mode: "sni-only"` and no CA, so the proxy never intercepts it.
-  The allowlist is `transforms: [{name: allowlist, config: {domains: [...]}}]`.
+  The config's allowlist transform is
+  `transforms: [{name: allowlist, config: {domains: [...], cidrs: [...]}}]`. `domains` always
+  appears, as `[]` for an allowlist of CIDRs alone; `cidrs` appears only when the allowlist holds
+  one. A CIDR matches only a request whose host is a literal IP address inside it, never a hostname
+  that resolves into it.
 - iron-proxy rejects traffic that is not HTTP, so git reaches GitHub over HTTPS with a token, never
   over SSH.
 
+iron-proxy also refuses, when it dials, an address in its deny list, even one the allowlist allows.
+Unset, the deny list holds `169.254.169.254/32`, `fd00:ec2::254/128`, `fd20:ce::254/128`,
+`127.0.0.0/8`, and `::1/128`, and a list in the config replaces it whole. The deny list is per
+proxy. A proxy whose CIDRs hold the exact entry `169.254.169.254/32`, the cloud metadata service's
+address, renders `proxy.upstream_deny_cidrs` as that default without the metadata address
+(`ALWAYS_DENIED_CIDRS` in `core/agent-proxy/agent_proxy/config.py`). Every other proxy leaves the
+deny list unset, so the default holds. [A scope's grants](reference.md#a-scopes-grants) gives which
+entries open the metadata address, and which CIDRs the config load refuses.
+
 A proxy never changes once it starts. The instance never uses iron-proxy's management reload: a
-proxy whose config or image differs from what its list needs is replaced. The instance never writes
-a `source_ip` rule, because iron-proxy accepts such a rule and ignores it, which widens access. A
-test in `core/agent-proxy/tests/integration/test_egress.py` pins that behaviour on the pinned image.
-iron-proxy is pinned by digest.
+proxy whose config or image differs from what its allowlist needs is replaced. The instance never
+writes a `source_ip` rule, because iron-proxy accepts such a rule and ignores it, which widens
+access. A test in `core/agent-proxy/tests/integration/test_egress.py` pins that behaviour on the
+pinned image. iron-proxy is pinned by digest.
 
 Each proxy's config lives in its own directory under the state directory's `egress/`, and the daemon
 bind-mounts the directory, never a single file, read-only into the proxy. A replaced file under a
@@ -337,12 +363,12 @@ drops the rest, once the new config is in force (`reload.py`).
 
 A provider run is a cage of its own, through the normal path of [The cage](#the-cage): the root
 verifier, the cage cap, the cage limits, and the seccomp profile. It has no roots. It receives the
-entry's stored credentials and its `env`, and reaches the hosts of the entry's `domains`. Its
-timeout is the entry's `timeout`, or else the action's. Its stdin is `{}`. The instance counts every
-byte of both streams, and the run's audit line gives the full sizes. It keeps the stdout up to the
-output cap and never writes it to an overflow file, because the overflow directory lies in the
-agent's tree. Of the stderr, it keeps only the part that a failure quotes.
-[A provider action](writing-a-plugin.md#a-provider-action) gives what a run must print, and
+entry's stored credentials and its `env`, and reaches the hosts of the entry's `domains` and the
+addresses of its `cidrs`. Its timeout is the entry's `timeout`, or else the action's. Its stdin is
+`{}`. The instance counts every byte of both streams, and the run's audit line gives the full sizes.
+It keeps the stdout up to the output cap and never writes it to an overflow file, because the
+overflow directory lies in the agent's tree. Of the stderr, it keeps only the part that a failure
+quotes. [A provider action](writing-a-plugin.md#a-provider-action) gives what a run must print, and
 [A provider's failure](reference.md#a-providers-failure) gives each way a run fails.
 
 ## Audit
@@ -421,7 +447,7 @@ It checks the local wiring, the things that can be wrong while the instance look
   The entry reports the provided credential by name, and names its provider;
 - each root a grant names opens as it opens for a call;
 - the overflow directory exists, and the instance can create a file in it;
-- each egress proxy that the scope's domain lists need is running, the lists of the provided
+- each egress proxy that the scope's allowlists need is running, the allowlists of the provided
   credentials its grants name included;
 - for each plugin the scope's grants name, a cage runs the image's `describe` and exits 0. The cage
   goes through the normal path, root verifier and cage cap included, with no roots, no credentials,
@@ -472,14 +498,15 @@ not report a limit counts as one that cannot enforce it. An info call that fails
 [Verbs](reference.md#verbs) gives: first the removal reports, then the limit warnings, then the
 removal warnings, then the config's own.
 
-`core/docker/start-instance.sh` holds the run line. It takes the image, the container name, the host
-port, the config directory, the state directory, and the agent tree, and passes any further
-arguments to `docker run`. The line gives the container:
+`core/docker/start-instance.sh` holds the run line. It takes the option `--bind <address>`, then the
+image, the container name, the host port, the config directory, the state directory, and the agent
+tree, and passes any further arguments to `docker run`. The line gives the container:
 
 - the user 0, which the rootless daemon maps to the user that runs it;
 - the hardening: every capability dropped, `no-new-privileges`, a read-only root filesystem with a
   tmpfs at `/tmp`, and the restart policy `unless-stopped`;
-- container port 8000, published on `127.0.0.1` at the host port;
+- container port 8000, published at the host port on the bind address, which is `127.0.0.1` without
+  `--bind`. Docker's publish form puts an IPv6 address in brackets, as `[<address>]:<port>:8000`;
 - the daemon's socket, from `DOCKER_HOST`, at `/var/run/docker.sock`;
 - the config directory, read-only, at `/etc/agent-proxy`;
 - the state directory and the agent tree, each at its own host path, with `AGENT_PROXY_STATE_DIR`
@@ -488,9 +515,18 @@ arguments to `docker run`. The line gives the container:
 The state directory and the agent tree keep their host paths because the daemon resolves every bind
 source the instance names on the host: each egress config directory under the state directory, and
 each root and credential file a cage mounts. The script refuses a state directory or an agent tree
-that is not an absolute path equal to its realpath. When a container of that name exists, the script
-starts it as it was created, or leaves it running. So a new image, port, or path takes effect only
-in a new container.
+that is not an absolute path equal to its realpath.
+
+The bind address is an IPv4 address in dotted-quad form, each part from 0 to 255 with no leading
+zero, or an IPv6 address. The script refuses a hostname and an IPv4 address with a part out of range
+or with a leading zero, with
+`start-instance.sh: the bind address must be an IPv4 or IPv6 literal, got '<address>'`. It checks an
+IPv6 address only loosely: two or more colons, and nothing but hex digits, colons, and dots. Docker
+refuses a malformed one when it creates the container. `--bind` with no value or an empty one prints
+the usage line and exits 2.
+
+When a container of that name exists, the script starts it as it was created, or leaves it running.
+So a new image, port, bind address, or path takes effect only in a new container.
 
 The state directory holds:
 
@@ -556,8 +592,10 @@ Every action in the workflows is pinned by commit SHA, with its version in a tra
 
 ## The isolation model
 
-Each agent user gets its own instance, and each part of the setup below closes one way that the
-agent, the instance, or another agent could reach too far. Tests in
+Provisioning gives each agent user its own instance, and each part of the setup below closes one way
+that the agent, the instance, or another agent could reach too far. A layout that the operator
+builds, such as one instance for many developers, must close the same ways, as
+[Why each part is needed](deployment.md#why-each-part-is-needed) gives. Tests in
 `core/agent-proxy/tests/integration/` demonstrate each cage property on a real rootless daemon.
 
 ### The service user and its daemon
@@ -613,7 +651,8 @@ from the tree it is given.
 
 ## Known limits
 
-- A bug in the instance's own code reaches that agent's tree and that instance's credentials.
+- A bug in the instance's own code reaches that agent's tree and that instance's credentials. On an
+  instance that several developers share, that is every developer's area.
 - Traverse on the agent's home lets `agentproxy-<agent>` open any world-readable file there by path.
 - A file created with an explicit restrictive mode, such as a mode-preserving copy of a `0644` file,
   is read-only to the other side; the ACL cannot widen it.
@@ -657,16 +696,23 @@ from the tree it is given.
   ```
 
 - A token holder can push old lines out of the audit log by making many calls. Each of those calls
-  writes a line under its token's name, and the caps of [Audit](#audit) bound each line.
+  writes a line under its token's name, and the caps of [Audit](#audit) bound each line. On an
+  instance that several developers share, one developer's calls can push the other developers' lines
+  out.
 - A cage's log keeps two files of 512 MiB each. A call whose log passes that size returns only the
   last part of its output, with nothing to mark the loss. The cap bounds the log's encoded size, so
   the loss can begin well under 1 GiB of output, most of all for output in short lines, as
   [The cage](#the-cage) gives.
 - A cage has no CPU limit, so one call can take every CPU the service user's daemon reaches. A
   rootless daemon enforces a CPU limit only after the host delegates the `cpu` cgroup controller to
-  the service user, which provisioning does not do.
+  the service user, which provisioning does not do. On an instance that several developers share,
+  one developer's calls can slow every other developer's calls.
 - The egress proxy neither masks credentials nor intercepts TLS. It allows or refuses a host by
-  name, so a cage can send its credential to any host its grant names.
+  name, or a literal IP address by its CIDR, so a cage can send its credential to any host or
+  address its grant names.
+- A cage whose grant names a CIDR has a plain-HTTP route to that CIDR's addresses. What the cage and
+  such an address exchange over plain HTTP, a credential or a token included, crosses the network
+  unencrypted.
 - A call's output returns when the call ends, never as it streams.
 - Each instance has one config file. Configs do not layer, and instances share no config.
 - Teardown takes the agent's tree from its `--tree` option, not from the installed config.

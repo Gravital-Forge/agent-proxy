@@ -50,12 +50,16 @@ class Provide(Protocol):
     def __call__(
         self,
         *,
-        signing_key: GeneratedKey,
         trusted_key: GeneratedKey,
         env: Mapping[str, str],
+        signing_key: GeneratedKey | None = None,
+        vault_key: GeneratedKey | None = None,
+        cage_env: Mapping[str, str] = ...,
     ) -> Provided:
         """Run installation_token in a cage against a new fake.
 
-        The fake trusts trusted_key. The cage holds signing_key as the stored
-        credential github-app-key at the action's file path, and env.
+        The fake trusts trusted_key, and its Key Vault signs with vault_key,
+        when given. The cage holds env, cage_env beside SSL_CERT_FILE, and,
+        when given, signing_key as the stored credential github-app-key at the
+        action's file path.
         """

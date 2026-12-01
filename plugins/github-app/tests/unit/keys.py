@@ -34,6 +34,25 @@ def generate_key(directory: Path, *, traditional: bool) -> GeneratedKey:
     return GeneratedKey(private=private, public=public)
 
 
+def sign_digest(private: Path, digest: bytes) -> bytes:
+    """Return private's RS256 signature of a SHA-256 digest, as Key Vault signs."""
+    completed = subprocess.run(  # noqa: S603 - fixed arguments the test chooses
+        [
+            OPENSSL,
+            "pkeyutl",
+            "-sign",
+            "-inkey",
+            str(private),
+            "-pkeyopt",
+            "digest:sha256",
+        ],
+        input=digest,
+        capture_output=True,
+        check=True,
+    )
+    return completed.stdout
+
+
 def verifies(public: Path, signing_input: bytes, signature: bytes, tmp: Path) -> bool:
     """Return whether signature is public's RS256 signature of signing_input."""
     signature_file = tmp / "signature.bin"

@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import secrets
+import socket
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -67,6 +68,7 @@ CHECK_HEADER = "SCOPE\tCHECK\tSUBJECT\tRESULT\tDETAIL"
 PULL_SCOPE = "pull"
 LEFT_CAGE_LABELS = {"agent-proxy.cage": "1", **TEST_LABELS}
 LEFT_CAGE_SECONDS = "300"
+TEST_NET_ADDRESS = "192.0.2.1"
 
 
 @dataclass(frozen=True)
@@ -257,7 +259,9 @@ def test_the_instance_serves_both_plugins_on_the_agents_daemon(
             [unset_message("probe-secret"), None],
         ], audit_lines
 
-        proxy_name = egress.network_name(egress.list_key(["api.github.com"]))
+        proxy_name = egress.network_name(
+            egress.list_key(egress.Allowlist.of(["api.github.com"]))
+        )
         proxy = docker_client.containers.get(proxy_name)
         assert proxy.status == "running"
         assert proxy.labels["agent-proxy.test"] == "1"
@@ -321,7 +325,9 @@ def test_the_self_check_reports_each_kind_through_both_entrances(
     name = f"apx-it-check-{secrets.token_hex(4)}"
     port = free_port()
     probe_secret = f"probe-{secrets.token_hex(8)}"
-    proxy_name = egress.network_name(egress.list_key([CHECK_DOMAIN]))
+    proxy_name = egress.network_name(
+        egress.list_key(egress.Allowlist.of([CHECK_DOMAIN]))
+    )
     repo, absent = str(tree.repo), str(tree.agent_tree / ABSENT_ROOT)
     overflow_dir = str(tree.agent_tree / ".agent-proxy-overflow")
 
@@ -408,6 +414,23 @@ def test_the_self_check_reports_each_kind_through_both_entrances(
         assert all(probe_secret not in text for text in seen)
 
 
+def _echo_config(tree: _Tree, probe_plugin: str) -> dict[str, object]:
+    """Return a config whose one scope, pull, grants the probe's echo alone."""
+    return {
+        "agent_tree": str(tree.agent_tree),
+        "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
+        "max_cages": 1,
+        "plugins": {"probe": probe_plugin},
+        "scopes": {
+            PULL_SCOPE: {
+                "grants": {
+                    "probe.echo": {"roots": [], "domains": [], "credentials": {}}
+                }
+            }
+        },
+    }
+
+
 def test_an_instance_pulls_its_verifier_by_digest_at_start(
     docker_client: DockerClient,
     labelled_instance_image: str,
@@ -417,20 +440,7 @@ def test_an_instance_pulls_its_verifier_by_digest_at_start(
 ) -> None:
     """A verifier the daemon lacks, named by digest, is pulled, and a cage mounts it."""
     tree = _make_tree(tmp_path)
-    config = {
-        "agent_tree": str(tree.agent_tree),
-        "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
-        "max_cages": 1,
-        "plugins": {"probe": pinned_plugin},
-        "scopes": {
-            PULL_SCOPE: {
-                "grants": {
-                    "probe.echo": {"roots": [], "domains": [], "credentials": {}}
-                }
-            }
-        },
-    }
-    _write_yaml(tree.config_dir / "config.yaml", config)
+    _write_yaml(tree.config_dir / "config.yaml", _echo_config(tree, pinned_plugin))
     name = f"apx-it-verifier-{secrets.token_hex(4)}"
     port = free_port()
 
@@ -535,3 +545,57 @@ def test_an_instance_removes_the_cages_left_on_its_daemon_before_it_serves(
         for container in (running, stopped, bystander):
             with contextlib.suppress(docker.errors.NotFound):
                 container.remove(force=True)
+
+
+def _primary_ipv4_address() -> str | None:
+    """Return the host's primary non-loopback IPv4 address, or None without one.
+
+    Connecting a UDP socket sends no packet; it only makes the kernel pick the
+    local address that routes to the TEST-NET-1 address.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect((TEST_NET_ADDRESS, 9))
+        except OSError:
+            return None
+        address = probe.getsockname()[0]
+    return None if address.startswith("127.") else address
+
+
+def test_an_instance_started_with_bind_serves_at_that_address(
+    docker_client: DockerClient,
+    labelled_instance_image: str,
+    pinned_plugin: str,
+    tmp_path: Path,
+) -> None:
+    """--bind publishes the instance on the host's address, and list_tools answers."""
+    address = _primary_ipv4_address()
+    if address is None:
+        pytest.fail(
+            "inconclusive: the host has no non-loopback IPv4 address, so there "
+            "is no address to bind the instance on"
+        )
+    tree = _make_tree(tmp_path)
+    _write_yaml(tree.config_dir / "config.yaml", _echo_config(tree, pinned_plugin))
+    name = f"apx-it-bind-{secrets.token_hex(4)}"
+    port = free_port()
+
+    with removed_on_exit(docker_client, name):
+        started = run_start_script(
+            (
+                "--bind",
+                address,
+                labelled_instance_image,
+                name,
+                str(port),
+                str(tree.config_dir),
+                str(tree.state_dir),
+                str(tree.agent_tree),
+            )
+        )
+        assert started.returncode == 0, started.stderr
+        url = wait_for_mcp(docker_client, name, port, address)
+        mint = ["agent-proxy", "token", "mint", "--name", PULL_SCOPE]
+        token = exec_ok(name, [*mint, "--scope", PULL_SCOPE]).strip()
+
+        assert list_tools(url, token) == sorted([SELF_CHECK_TOOL, "probe_echo"])

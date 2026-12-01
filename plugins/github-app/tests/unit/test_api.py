@@ -51,6 +51,50 @@ def test_the_request_is_one_post_with_the_app_headers(
     }
 
 
+@pytest.mark.parametrize("narrowing", [None, api.Narrowing()])
+def test_no_narrowing_member_leaves_the_body_empty(
+    transport: FakeTransport, narrowing: api.Narrowing | None
+) -> None:
+    """Without a set narrowing member, the POST's body is empty and untyped."""
+    api.request_token(INSTALLATION_ID, JWT, narrowing)
+
+    [request] = transport.seen
+    assert request.data == b""
+    assert "Content-type" not in request.headers
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "body"),
+    [
+        (api.Narrowing(repositories=("one", "two")), {"repositories": ["one", "two"]}),
+        (
+            api.Narrowing(permissions=(("contents", "read"), ("issues", "write"))),
+            {"permissions": {"contents": "read", "issues": "write"}},
+        ),
+        (
+            api.Narrowing(repositories=("one",), permissions=(("contents", "read"),)),
+            {"repositories": ["one"], "permissions": {"contents": "read"}},
+        ),
+    ],
+)
+def test_a_narrowing_becomes_the_json_body(
+    transport: FakeTransport, narrowing: api.Narrowing, body: dict[str, object]
+) -> None:
+    """Each set narrowing member reaches the body; an unset one is absent."""
+    api.request_token(INSTALLATION_ID, JWT, narrowing)
+
+    [request] = transport.seen
+    assert request.data is not None
+    assert json.loads(request.data) == body
+    assert request.headers == {
+        "Authorization": f"Bearer {JWT}",
+        "Accept": "application/vnd.github+json",
+        "X-github-api-version": "2022-11-28",
+        "User-agent": "agent-proxy-github-app-plugin",
+        "Content-type": "application/json",
+    }
+
+
 def test_the_opener_keeps_the_proxy_handler(
     transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
 ) -> None:

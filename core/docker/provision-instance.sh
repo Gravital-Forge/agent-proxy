@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: provision-instance.sh [--release VERSION] [--tree PATH] <agent> <port> <config-file>"
+usage="usage: provision-instance.sh [--release VERSION] [--tree PATH] [--bind ADDRESS] <agent> <port> <config-file>"
 release_repository="ghcr.io/gravital-forge/agent-proxy"
 
 read_config_program='import yaml
@@ -29,6 +29,7 @@ require_option_value() {
 parse_arguments() {
     release_version=""
     tree_option=""
+    bind_address="127.0.0.1"
     while (( $# > 0 )); do
         case "$1" in
             --release)
@@ -39,6 +40,11 @@ parse_arguments() {
             --tree)
                 require_option_value "$@"
                 tree_option="$2"
+                shift 2
+                ;;
+            --bind)
+                require_option_value "$@"
+                bind_address="$2"
                 shift 2
                 ;;
             --)
@@ -67,6 +73,19 @@ as_agent() {
 
 service_docker() {
     DOCKER_HOST="$docker_host" docker "$@"
+}
+
+check_bind_address() {
+    local octet
+    if [[ "$bind_address" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        for octet in "${BASH_REMATCH[@]:1}"; do
+            if [[ ! "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( octet > 255 )); then
+                fail "the bind address must be an IPv4 or IPv6 literal, got '$bind_address'"
+            fi
+        done
+    elif [[ ! "$bind_address" =~ ^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$ ]]; then
+        fail "the bind address must be an IPv4 or IPv6 literal, got '$bind_address'"
+    fi
 }
 
 has_id_range() {
@@ -98,6 +117,7 @@ check_arguments() {
     if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
         fail "the port must be an integer from 1 to 65535, got '$port'"
     fi
+    check_bind_address
     if [[ -n "$release_version" && ! "$release_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         fail "the release must be <major>.<minor>.<patch>, got '$release_version'"
     fi
@@ -338,9 +358,13 @@ grant_tree_traverse() {
 }
 
 start_instance() {
-    DOCKER_HOST="$docker_host" "$script_dir/start-instance.sh" agent-proxy:1 agent-proxy "$port" \
-        "$config_dir" "$state_dir" "$agent_tree" >/dev/null
-    echo "instance agent-proxy runs on 127.0.0.1:$port"
+    local endpoint="$bind_address:$port"
+    if [[ "$bind_address" == *:* ]]; then
+        endpoint="[$bind_address]:$port"
+    fi
+    DOCKER_HOST="$docker_host" "$script_dir/start-instance.sh" --bind "$bind_address" \
+        agent-proxy:1 agent-proxy "$port" "$config_dir" "$state_dir" "$agent_tree" >/dev/null
+    echo "instance agent-proxy runs on $endpoint"
 }
 
 print_next_steps() {

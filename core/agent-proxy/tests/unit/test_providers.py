@@ -12,7 +12,7 @@ from audit_faults import fail_next_write_after_half
 
 from agent_proxy.audit import AuditWriter, audit_refusal, tail
 from agent_proxy.config import EnvMount, FileMount, Grant, InstanceConfig
-from agent_proxy.egress import cage_network
+from agent_proxy.egress import Allowlist, cage_network
 from agent_proxy.plugins import parse_manifest
 from agent_proxy.providers import (
     ProvidedCredentials,
@@ -399,12 +399,13 @@ def test_the_provider_runs_in_a_cage_call_built_from_its_entry(
     assert call.image == ISSUER_IMAGE
     assert call.action == ISSUER_MANIFEST.actions["issue"]
     assert call.arguments == {}
-    assert call.network == cage_network(["api.example.com"])
+    assert call.network == cage_network(Allowlist.of(["api.example.com"]))
     assert call.overflow_dir == OVERFLOW_DIR
     assert call.max_cages == MAX_CAGES
     assert dict(call.provided) == {}
     assert call.grant.roots == []
     assert call.grant.domains == ["api.example.com"]
+    assert call.grant.cidrs == []
     assert call.grant.credentials == {
         "app-key": FileMount(file="/run/credentials/app-key")
     }
@@ -419,6 +420,18 @@ def test_the_provider_cage_takes_the_entry_s_timeout(harness: Harness) -> None:
 
     [call] = harness.runner.calls
     assert call.grant.timeout == timedelta(seconds=45)
+
+
+def test_the_provider_cage_joins_the_network_of_the_entry_s_cidrs(
+    harness: Harness,
+) -> None:
+    """An entry's CIDRs reach its cage call's grant and network beside its domains."""
+    cidrs = ["169.254.169.254/32", "10.0.0.0/8"]
+    harness.provided.resolve(_snapshot(**{"app-token": _entry(cidrs=cidrs)}), GRANT)
+
+    [call] = harness.runner.calls
+    assert call.network == cage_network(Allowlist.of(["api.example.com"], cidrs))
+    assert call.grant.cidrs == cidrs
 
 
 def test_a_provider_env_credential_is_passed_to_its_cage(harness: Harness) -> None:
