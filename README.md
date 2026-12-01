@@ -6,8 +6,8 @@
 
 agent-proxy is a per-agent MCP proxy. An agent calls a tool with a token minted for one scope, and
 the proxy runs the scoped, credentialed action in a short-lived container. That container holds only
-what the scope grants the action: files, domains, credentials, and plain environment variables. The
-credentials stay in the container, so the agent never holds one.
+what the scope grants the action: files, domains and IP ranges, credentials, and plain environment
+variables. The credentials stay in the container, so the agent never holds one.
 
 ## Why
 
@@ -33,8 +33,8 @@ sequenceDiagram
     Instance->>Instance: Verify the token, find the grant, check the call
     Instance->>Cage: Start on the service user's rootless daemon
     Note over Cage: Only the grant's roots, credentials, and network
-    Cage->>Egress: HTTPS through the proxy
-    Egress->>Host: Only to a host the grant names
+    Cage->>Egress: HTTPS, or plain HTTP to a granted IP range, through the proxy
+    Egress->>Host: Only to a host or an IP range the grant names
     Host-->>Cage: Response, through the tunnel
     Cage-->>Instance: Exit code and output
     Instance->>Instance: Write the audit line

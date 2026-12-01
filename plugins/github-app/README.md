@@ -74,8 +74,8 @@ A run in Key Vault mode:
 4. takes the base64url `value` of Key Vault's answer as the JWT's signature.
 
 The API versions and the resource are constants in `azure.py`, never read from input. IMDS is plain
-HTTP at a literal IP address, so the cage reaches it only through the `http_proxy` that a CIDR grant
-gives, as [Egress](#egress) gives. The entry's `domains` names the vault's host beside
+HTTP at a literal IP address, so the cage reaches it only through the `http_proxy` that an entry
+with `cidrs` gives, as [Egress](#egress) gives. The entry's `domains` names the vault's host beside
 `api.github.com`, and its `cidrs` names `169.254.169.254/32`, the one entry that lifts the metadata
 address from the egress proxy's deny list, as [Egress](../../docs/architecture.md#egress) gives.
 
@@ -290,8 +290,8 @@ hold.
   a Key Vault that signs the digest it receives with a generated key, and GitHub, on that faked
   layer. The unit tests need no Docker, and need `openssl` at `/usr/bin/openssl`.
 - `tests/fake-api/` builds one fake for GitHub, Key Vault, and IMDS, which runs on an internal
-  network under the names `api.github.com`, `apxtest.vault.azure.net`, and `imds.test`. On port 443
-  it serves TLS, with a certificate from its own test CA for the first two names:
+  network under the names `api.github.com`, `apxtest.vault.azure.net`, and `imds.test`:
+  - On port 443 it serves TLS, with a certificate from its own test CA for the first two names.
   - On `api.github.com`, it answers the access-token request with `201` when the JWT's signature
     verifies against the public key the test hands it, and with `401` and GitHub's message when it
     does not.

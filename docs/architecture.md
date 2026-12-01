@@ -29,7 +29,7 @@ These terms carry one meaning each through the code and the documents.
   list of grants a token holding it may use.
 - **Token** — a bearer secret that names exactly one scope. It carries no policy of its own.
 - **Grant** — one entry in a scope: an action, plus that action's roots, domains, and credentials,
-  an optional timeout override, an optional memory limit, and an optional `env`.
+  optional CIDRs, an optional timeout override, an optional memory limit, and an optional `env`.
 - **Action** — one operation a plugin offers, of one of three kinds:
   - a **command** action runs a fixed argv prefix at subcommand granularity (`gh pr create`, never
     bare `gh`), extended by typed parameters;
@@ -257,10 +257,8 @@ Unset, the deny list holds `169.254.169.254/32`, `fd00:ec2::254/128`, `fd20:ce::
 proxy. A proxy whose CIDRs hold the exact entry `169.254.169.254/32`, the cloud metadata service's
 address, renders `proxy.upstream_deny_cidrs` as that default without the metadata address
 (`ALWAYS_DENIED_CIDRS` in `core/agent-proxy/agent_proxy/config.py`). Every other proxy leaves the
-deny list unset, so the default holds; a wider range that holds the metadata address, such as
-`169.254.0.0/16`, leaves it denied. The config load refuses a CIDR that overlaps a range that stays
-denied, or the IPv4-mapped block `::ffff:0:0/96`, as
-[A scope's grants](reference.md#a-scopes-grants) gives.
+deny list unset, so the default holds. [A scope's grants](reference.md#a-scopes-grants) gives which
+entries open the metadata address, and which CIDRs the config load refuses.
 
 A proxy never changes once it starts. The instance never uses iron-proxy's management reload: a
 proxy whose config or image differs from what its allowlist needs is replaced. The instance never
