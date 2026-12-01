@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -184,7 +185,7 @@ def test_script_with_an_unknown_option_prints_its_usage_before_the_root_check(
 def test_parse_arguments_sets_the_options_and_the_positional_arguments(
     script: str, arguments: str, expected: dict[str, str]
 ) -> None:
-    """The options before the positional arguments set their globals; absent, empty."""
+    """The options before the positional arguments set their globals; absent, the defaults."""
     positional = (
         {"agent": "agent-01", "port": "8100", "config_file": "/c"}
         if script == "provision-instance.sh"
@@ -315,7 +316,11 @@ PASSWD_STUB = (
 
 
 def run_check_arguments(
-    agent_home: Path, tree_option: str, then_run: str, release_version: str = ""
+    agent_home: Path,
+    tree_option: str,
+    then_run: str,
+    release_version: str = "",
+    bind_address: str = "127.0.0.1",
 ) -> subprocess.CompletedProcess[str]:
     """Run provisioning's check_arguments for agent-01, then the shell text then_run."""
     config_file = agent_home.parent / "config.yaml"
@@ -324,7 +329,7 @@ def run_check_arguments(
         PASSWD_STUB
         + recording_stub("as_agent")
         + "id() { echo agents; }; "
-        + "agent=agent-01 port=8100 bind_address=127.0.0.1 "
+        + 'agent=agent-01 port=8100 bind_address="$BIND_ADDRESS" '
         + 'config_file="$CONFIG_FILE" '
         + "service_user=agentproxy-agent-01 "
         + 'release_version="$RELEASE" tree_option="$TREE_OPTION"; '
@@ -335,6 +340,7 @@ def run_check_arguments(
         body,
         {
             "AGENT_HOME": str(agent_home),
+            "BIND_ADDRESS": bind_address,
             "CONFIG_FILE": str(config_file),
             "RELEASE": release_version,
             "TREE_OPTION": tree_option,
@@ -1087,22 +1093,24 @@ def test_provisioning_passes_the_bind_address_on_and_reports_it(
     ]
 
 
-def test_provisioning_checks_the_bind_address_with_the_other_arguments() -> None:
-    """check_arguments runs the bind check, before any step changes the host."""
-    assert "check_bind_address" in function_body(
-        "provision-instance.sh", "check_arguments"
+def test_check_arguments_refuses_a_bind_address_that_is_no_literal(
+    agent_home: Path,
+) -> None:
+    """A hostname makes check_arguments exit 1 before the tree is touched."""
+    result = run_check_arguments(
+        agent_home, "", "echo checked", bind_address="example.com"
     )
 
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == bind_refusal("provision-instance.sh", "example.com")
 
+
+@dataclass(frozen=True)
 class StartRun:
     """What a run of the start script did: the process and the docker calls it made."""
 
-    def __init__(
-        self, process: subprocess.CompletedProcess[str], docker_calls: list[list[str]]
-    ) -> None:
-        """Hold the finished process and the docker argument lists, one per call."""
-        self.process = process
-        self.docker_calls = docker_calls
+    process: subprocess.CompletedProcess[str]
+    docker_calls: list[list[str]]
 
 
 DOCKER_STUB = """#!/bin/sh

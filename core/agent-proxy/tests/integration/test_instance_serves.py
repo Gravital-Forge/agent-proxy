@@ -410,6 +410,23 @@ def test_the_self_check_reports_each_kind_through_both_entrances(
         assert all(probe_secret not in text for text in seen)
 
 
+def _echo_config(tree: _Tree, probe_plugin: str) -> dict[str, object]:
+    """Return a config whose one scope, pull, grants the probe's echo and nothing else."""
+    return {
+        "agent_tree": str(tree.agent_tree),
+        "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
+        "max_cages": 1,
+        "plugins": {"probe": probe_plugin},
+        "scopes": {
+            PULL_SCOPE: {
+                "grants": {
+                    "probe.echo": {"roots": [], "domains": [], "credentials": {}}
+                }
+            }
+        },
+    }
+
+
 def test_an_instance_pulls_its_verifier_by_digest_at_start(
     docker_client: DockerClient,
     labelled_instance_image: str,
@@ -419,20 +436,7 @@ def test_an_instance_pulls_its_verifier_by_digest_at_start(
 ) -> None:
     """A verifier the daemon lacks, named by digest, is pulled, and a cage mounts it."""
     tree = _make_tree(tmp_path)
-    config = {
-        "agent_tree": str(tree.agent_tree),
-        "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
-        "max_cages": 1,
-        "plugins": {"probe": pinned_plugin},
-        "scopes": {
-            PULL_SCOPE: {
-                "grants": {
-                    "probe.echo": {"roots": [], "domains": [], "credentials": {}}
-                }
-            }
-        },
-    }
-    _write_yaml(tree.config_dir / "config.yaml", config)
+    _write_yaml(tree.config_dir / "config.yaml", _echo_config(tree, pinned_plugin))
     name = f"apx-it-verifier-{secrets.token_hex(4)}"
     port = free_port()
 
@@ -568,20 +572,7 @@ def test_an_instance_started_with_bind_serves_at_that_address(
             "is no address to bind the instance on"
         )
     tree = _make_tree(tmp_path)
-    config = {
-        "agent_tree": str(tree.agent_tree),
-        "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
-        "max_cages": 1,
-        "plugins": {"probe": pinned_plugin},
-        "scopes": {
-            PULL_SCOPE: {
-                "grants": {
-                    "probe.echo": {"roots": [], "domains": [], "credentials": {}}
-                }
-            }
-        },
-    }
-    _write_yaml(tree.config_dir / "config.yaml", config)
+    _write_yaml(tree.config_dir / "config.yaml", _echo_config(tree, pinned_plugin))
     name = f"apx-it-bind-{secrets.token_hex(4)}"
     port = free_port()
 
