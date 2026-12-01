@@ -24,7 +24,7 @@ from agent_proxy.audit import (
 from agent_proxy.auth import TokenStore
 from agent_proxy.config import Grant, InstanceConfig
 from agent_proxy.credentials import unset_message
-from agent_proxy.egress import cage_network
+from agent_proxy.egress import Allowlist, cage_network
 from agent_proxy.errors import ProxyError
 from agent_proxy.mcp import (
     REFUSAL_PREFIX,
@@ -68,6 +68,7 @@ AUDIT_REFUSAL = re.compile(
     r"the audit log could not record call [0-9a-f]{32}, so its result is withheld"
 )
 NOT_SQLITE = b"this file is not a SQLite database\n" * 8
+METADATA_CIDR = "169.254.169.254/32"
 
 TOOLS_MANIFEST = parse_manifest(
     json.dumps(
@@ -101,8 +102,8 @@ TOOLS_MANIFEST = parse_manifest(
 )
 
 
-def _grant(domains: list[str]) -> dict[str, object]:
-    return {"roots": [], "domains": domains, "credentials": {}}
+def _grant(domains: list[str], cidrs: list[str] | None = None) -> dict[str, object]:
+    return {"roots": [], "domains": domains, "cidrs": cidrs or [], "credentials": {}}
 
 
 CONFIG = InstanceConfig.model_validate(
@@ -115,7 +116,7 @@ CONFIG = InstanceConfig.model_validate(
             "dev": {
                 "grants": {
                     "tools.echo": _grant(["example.com"]),
-                    "tools.count_bytes": _grant([]),
+                    "tools.count_bytes": _grant([], [METADATA_CIDR]),
                 }
             },
             "ops": {"grants": {"other.echo": _grant([])}},
@@ -514,7 +515,7 @@ def test_a_granted_call_gives_the_runner_its_cage_call(harness: Harness) -> None
     assert call.action == TOOLS_MANIFEST.actions["echo"]
     assert call.grant == CONFIG.scopes["dev"].grants["tools.echo"]
     assert call.arguments == ECHO_ARGUMENTS
-    assert call.network == cage_network(["example.com"])
+    assert call.network == cage_network(Allowlist.of(["example.com"]))
     assert call.overflow_dir == OVERFLOW_DIR
     assert call.max_cages == MAX_CAGES
 
@@ -525,7 +526,16 @@ def test_a_tool_name_splits_at_its_first_underscore(harness: Harness) -> None:
 
     [call] = harness.runner.calls
     assert call.action == TOOLS_MANIFEST.actions["count_bytes"]
-    assert call.network == cage_network([])
+
+
+def test_a_granted_call_joins_the_network_of_its_grant_s_cidrs(
+    harness: Harness,
+) -> None:
+    """A grant's CIDRs reach its cage call's network, with no domains beside them."""
+    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {})
+
+    [call] = harness.runner.calls
+    assert call.network == cage_network(Allowlist.of([], [METADATA_CIDR]))
 
 
 def test_a_granted_call_sets_last_used_at(harness: Harness) -> None:

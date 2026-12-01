@@ -371,7 +371,7 @@ def test_a_dropped_lists_proxy_stays_until_its_call_ends(
     instance: _Instance, docker_client: DockerClient
 ) -> None:
     """A reload dropping example.com keeps its proxy until the call on it ends."""
-    proxy = egress.network_name(egress.list_key(EXAMPLE_COM))
+    proxy = egress.network_name(egress.list_key(egress.Allowlist.of(EXAMPLE_COM)))
     with ThreadPoolExecutor(max_workers=1) as pool:
         call = pool.submit(
             _call, instance.url, instance.full_token, "test_sleep", {"seconds": 15}
