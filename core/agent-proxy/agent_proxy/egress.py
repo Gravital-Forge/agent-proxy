@@ -1,4 +1,4 @@
-"""Egress for cages: one proxy per distinct domain list, each on its own network."""
+"""Egress for cages: one proxy per distinct allowlist, each on its own network."""
 
 import hashlib
 import json
@@ -7,9 +7,10 @@ import re
 import shutil
 import time
 import types
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 import docker.errors
 import docker.types
@@ -18,7 +19,13 @@ from docker import DockerClient
 from docker.models.containers import Container
 from docker.models.networks import Network
 
-from agent_proxy.config import DOMAIN_PATTERN, PROXY_ENV_NAME, InstanceConfig
+from agent_proxy.config import (
+    ALWAYS_DENIED_CIDRS,
+    DOMAIN_PATTERN,
+    HTTP_PROXY_ENV_NAME,
+    PROXY_ENV_NAME,
+    InstanceConfig,
+)
 from agent_proxy.credentials import write_owner_only
 from agent_proxy.errors import ProxyError
 from agent_proxy.plugins import DOCKER_FAILURES, ensure_image
@@ -38,6 +45,7 @@ _CONFIG_FILE = "proxy.yaml"
 _CONFIG_MOUNT = "/etc/iron-proxy"
 _EGRESS_LABEL = "agent-proxy.egress"
 _KEY_DIGITS = 16
+_METADATA_CIDR = "169.254.169.254/32"
 _POLL_SECONDS = 0.1
 _READY_MESSAGE = "tunnel proxy starting"
 
@@ -49,7 +57,7 @@ class EgressError(ProxyError):
 
 
 class EgressConfigError(EgressError):
-    """A proxy config cannot be rendered for a domain list."""
+    """A proxy config cannot be rendered for an allowlist."""
 
 
 class EgressStartError(EgressError):
@@ -64,9 +72,32 @@ class CageNetwork:
     environment: Mapping[str, str]
 
 
-def list_key(domains: Iterable[str]) -> str:
-    """Return the key that names a domain list, the same in any order."""
-    joined = "\n".join(sorted(domains))
+@dataclass(frozen=True)
+class Allowlist:
+    """The domains and the CIDRs one proxy allows, each sorted; build one with of."""
+
+    domains: tuple[str, ...]
+    cidrs: tuple[str, ...]
+
+    @classmethod
+    def of(cls, domains: Iterable[str], cidrs: Iterable[str] = ()) -> Self:
+        """Return the allowlist of domains and cidrs, given in any order."""
+        return cls(domains=tuple(sorted(domains)), cidrs=tuple(sorted(cidrs)))
+
+    def __bool__(self) -> bool:
+        """Return whether the allowlist allows anything, a domain or a CIDR."""
+        return bool(self.domains or self.cidrs)
+
+
+def list_key(allowlist: Allowlist) -> str:
+    """Return the key that names an allowlist.
+
+    The domains come before the CIDRs, so an allowlist with no CIDRs keys as
+    its domain list alone, and a proxy started for that list keeps its name.
+    No domain holds the "/" every CIDR holds, so the join names one allowlist
+    only.
+    """
+    joined = "\n".join((*allowlist.domains, *allowlist.cidrs))
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:_KEY_DIGITS]
 
 
@@ -75,68 +106,84 @@ def network_name(key: str) -> str:
     return f"apx-egress-{key}"
 
 
-def cage_network(domains: Collection[str]) -> CageNetwork:
-    """Return the network a cage granted domains joins.
+def cage_network(allowlist: Allowlist) -> CageNetwork:
+    """Return the network a cage granted allowlist joins.
 
-    A non-empty list's network holds its proxy, which the cage reaches through
-    the proxy variable; the empty list's network holds no proxy.
+    A non-empty allowlist's network holds its proxy, which the cage reaches
+    through HTTPS_PROXY; an allowlist with CIDRs adds HTTP_PROXY and
+    http_proxy, since a literal IP is often reached over plain HTTP, and curl
+    reads only the lower-case name. The empty allowlist's network holds no
+    proxy.
     """
-    environment = (
-        {PROXY_ENV_NAME: f"http://{PROXY_ALIAS}:{TUNNEL_PORT}"} if domains else {}
-    )
-    return CageNetwork(name=network_name(list_key(domains)), environment=environment)
+    proxy_url = f"http://{PROXY_ALIAS}:{TUNNEL_PORT}"
+    environment = {PROXY_ENV_NAME: proxy_url} if allowlist else {}
+    if allowlist.cidrs:
+        environment |= {HTTP_PROXY_ENV_NAME: proxy_url, "http_proxy": proxy_url}
+    return CageNetwork(name=network_name(list_key(allowlist)), environment=environment)
 
 
-def domain_lists(config: InstanceConfig) -> set[tuple[str, ...]]:
-    """Return each distinct sorted domain list the grants and the providers name."""
+def allowlists(config: InstanceConfig) -> set[Allowlist]:
+    """Return each distinct allowlist the grants and the providers name."""
     granted = {
-        tuple(sorted(grant.domains))
+        Allowlist.of(grant.domains, grant.cidrs)
         for scope in config.scopes.values()
         for grant in scope.grants.values()
     }
     provided = {
-        tuple(sorted(entry.domains)) for entry in config.provided_credentials.values()
+        Allowlist.of(entry.domains, entry.cidrs)
+        for entry in config.provided_credentials.values()
     }
     return granted | provided
 
 
-def render_config(domains: Collection[str]) -> bytes:
-    """Return the iron-proxy config, as UTF-8 YAML, that allows only domains.
+def render_config(allowlist: Allowlist) -> bytes:
+    """Return the iron-proxy config, as UTF-8 YAML, that allows only allowlist.
 
     Every listener but the tunnel binds loopback, so a cage reaches only the
     tunnel; the config has no management block, which keeps that listener off.
+    An allowlist with no CIDRs renders no cidrs entry and no deny list, so a
+    proxy started for its domain list alone keeps its config. Only the exact
+    entry for the metadata address lifts that address from the deny list; any
+    other allowlist leaves the deny list to iron-proxy's default.
 
     Raises:
-        EgressConfigError: domains is empty, or a domain does not fully match
+        EgressConfigError: allowlist is empty, or a domain does not fully match
             DOMAIN_PATTERN.
     """
-    _check_domains(domains)
+    _check_allowlist(allowlist)
+    proxy: dict[str, str | list[str]] = {
+        "http_listen": "127.0.0.1:80",
+        "https_listen": "127.0.0.1:443",
+        "tunnel_listen": f":{TUNNEL_PORT}",
+    }
+    if _METADATA_CIDR in allowlist.cidrs:
+        proxy["upstream_deny_cidrs"] = list(ALWAYS_DENIED_CIDRS)
+    allowed = {"domains": list(allowlist.domains)}
+    if allowlist.cidrs:
+        allowed["cidrs"] = list(allowlist.cidrs)
     document = {
         "dns": {"listen": "127.0.0.1:53", "proxy_ip": "127.0.0.1"},
-        "proxy": {
-            "http_listen": "127.0.0.1:80",
-            "https_listen": "127.0.0.1:443",
-            "tunnel_listen": f":{TUNNEL_PORT}",
-        },
+        "proxy": proxy,
         "metrics": {"listen": "127.0.0.1:9090"},
         "tls": {"mode": "sni-only"},
-        "transforms": [{"name": "allowlist", "config": {"domains": sorted(domains)}}],
+        "transforms": [{"name": "allowlist", "config": allowed}],
     }
     return yaml.safe_dump(document, sort_keys=False, encoding="utf-8")
 
 
-def _check_domains(domains: Collection[str]) -> None:
-    """Refuse a list no proxy config can allow.
+def _check_allowlist(allowlist: Allowlist) -> None:
+    """Refuse an allowlist no proxy config can allow.
 
     Raises:
-        EgressConfigError: domains is empty, or a domain does not fully match
+        EgressConfigError: allowlist is empty, or a domain does not fully match
             DOMAIN_PATTERN.
     """
-    if not domains:
+    if not allowlist:
         raise EgressConfigError(
-            "a proxy config must allow at least one domain, got an empty list"
+            "a proxy config must allow at least one domain or CIDR, "
+            "got an empty allowlist"
         )
-    for domain in domains:
+    for domain in allowlist.domains:
         if re.fullmatch(DOMAIN_PATTERN, domain) is None:
             raise EgressConfigError(
                 f"a proxy config domain must match {DOMAIN_PATTERN!r}, got {domain!r}"
@@ -254,13 +301,13 @@ def _log_tail(log: bytes) -> str:
     return log[-PROXY_LOG_EXCERPT_BYTES:].decode("utf-8", errors="replace")
 
 
-def proxy_status(client: DockerClient, domains: Collection[str]) -> str | None:
-    """Return the status of the proxy for domains, or None when it is absent.
+def proxy_status(client: DockerClient, allowlist: Allowlist) -> str | None:
+    """Return the status of the proxy for allowlist, or None when it is absent.
 
     Raises:
         EgressError: Docker fails the lookup other than by NotFound.
     """
-    proxy = _find_proxy(client, network_name(list_key(domains)))
+    proxy = _find_proxy(client, network_name(list_key(allowlist)))
     return None if proxy is None else proxy.status
 
 
@@ -297,11 +344,11 @@ class EgressProxies:
         self._client = client
         self._config_root = config_root
 
-    def ensure(self, lists: Iterable[Collection[str]]) -> None:
+    def ensure(self, lists: Iterable[Allowlist]) -> None:
         """Make the proxy image, the bridge, and each list's network and proxy present.
 
-        The empty list gets its network and no proxy. A proxy is kept when it
-        runs, on IRON_PROXY_IMAGE, from a config file holding exactly what
+        The empty allowlist gets its network and no proxy. A proxy is kept when
+        it runs, on IRON_PROXY_IMAGE, from a config file holding exactly what
         render_config renders; any other proxy of that name is replaced.
 
         Raises:
@@ -312,20 +359,20 @@ class EgressProxies:
         """
         ensure_image(self._client, IRON_PROXY_IMAGE)
         self._ensure_network(BRIDGE_NETWORK, _BRIDGE_VALUE, internal=False)
-        for domains in lists:
-            key = list_key(domains)
+        for allowlist in lists:
+            key = list_key(allowlist)
             self._ensure_network(network_name(key), key, internal=True)
-            if domains:
-                self._ensure_proxy(key, render_config(domains))
+            if allowlist:
+                self._ensure_proxy(key, render_config(allowlist))
 
-    def prune(self, lists: Iterable[Collection[str]]) -> None:
-        """Remove every egress proxy and network that no list in lists names.
+    def prune(self, lists: Iterable[Allowlist]) -> None:
+        """Remove every egress proxy and network that no allowlist in lists names.
 
         Proxies go first, each with its config directory, so their networks
         hold no endpoint; the bridge always stays. It never raises: a failure
         logs a warning, and the next prune tries again.
         """
-        kept = {list_key(domains) for domains in lists}
+        kept = {list_key(allowlist) for allowlist in lists}
         for container in self._egress_containers():
             key = container.labels[_EGRESS_LABEL]
             if key not in kept:

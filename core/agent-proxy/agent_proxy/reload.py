@@ -5,7 +5,7 @@ import json
 import socket
 import socketserver
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -13,7 +13,7 @@ from typing import Protocol, Self
 
 from agent_proxy.config import ConfigError, InstanceConfig, load_config
 from agent_proxy.credentials import unset_warnings
-from agent_proxy.egress import domain_lists
+from agent_proxy.egress import Allowlist, allowlists
 from agent_proxy.errors import ProxyError
 from agent_proxy.plugins import Manifest, ProviderAction
 
@@ -156,11 +156,11 @@ def _manifest_warnings(manifests: Mapping[str, Manifest]) -> Iterator[str]:
 class Egress(Protocol):
     """The egress proxies and networks the grants of a config need."""
 
-    def ensure(self, lists: Iterable[Collection[str]]) -> None:
-        """Make each list's network and proxy present."""
+    def ensure(self, lists: Iterable[Allowlist]) -> None:
+        """Make each allowlist's network and proxy present."""
 
-    def prune(self, lists: Iterable[Collection[str]]) -> None:
-        """Remove every egress proxy and network that no list in lists names."""
+    def prune(self, lists: Iterable[Allowlist]) -> None:
+        """Remove every egress proxy and network that no allowlist in lists names."""
 
 
 @dataclass
@@ -211,7 +211,7 @@ class LiveConfig:
             ProxyError: build or egress.ensure fails; its error propagates.
         """
         snapshot = build()
-        lists = domain_lists(snapshot.config)
+        lists = allowlists(snapshot.config)
         egress.ensure(lists)
         egress.prune(lists)
         return cls(snapshot, egress, on_reload)
@@ -259,7 +259,7 @@ class LiveConfig:
         with self._reload_lock:
             try:
                 snapshot = build()
-                self._egress.ensure(domain_lists(snapshot.config))
+                self._egress.ensure(allowlists(snapshot.config))
                 with self._state_lock:
                     self._current = snapshot
                 self._on_reload(snapshot)
@@ -285,8 +285,8 @@ class LiveConfig:
 
     def _prune(self) -> None:
         with self._state_lock:
-            lists = domain_lists(self._current.config).union(
-                *(domain_lists(use.snapshot.config) for use in self._uses.values())
+            lists = allowlists(self._current.config).union(
+                *(allowlists(use.snapshot.config) for use in self._uses.values())
             )
         self._egress.prune(lists)
 

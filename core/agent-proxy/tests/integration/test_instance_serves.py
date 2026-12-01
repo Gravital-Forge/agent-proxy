@@ -259,7 +259,9 @@ def test_the_instance_serves_both_plugins_on_the_agents_daemon(
             [unset_message("probe-secret"), None],
         ], audit_lines
 
-        proxy_name = egress.network_name(egress.list_key(["api.github.com"]))
+        proxy_name = egress.network_name(
+            egress.list_key(egress.Allowlist.of(["api.github.com"]))
+        )
         proxy = docker_client.containers.get(proxy_name)
         assert proxy.status == "running"
         assert proxy.labels["agent-proxy.test"] == "1"
@@ -323,7 +325,9 @@ def test_the_self_check_reports_each_kind_through_both_entrances(
     name = f"apx-it-check-{secrets.token_hex(4)}"
     port = free_port()
     probe_secret = f"probe-{secrets.token_hex(8)}"
-    proxy_name = egress.network_name(egress.list_key([CHECK_DOMAIN]))
+    proxy_name = egress.network_name(
+        egress.list_key(egress.Allowlist.of([CHECK_DOMAIN]))
+    )
     repo, absent = str(tree.repo), str(tree.agent_tree / ABSENT_ROOT)
     overflow_dir = str(tree.agent_tree / ".agent-proxy-overflow")
 

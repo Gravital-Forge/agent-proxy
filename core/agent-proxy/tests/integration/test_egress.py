@@ -28,9 +28,10 @@ from agent_proxy.results import new_call_id
 from agent_proxy.runner import CageCall, CageLimiter, CageRunner
 
 TEST_LABELS = {"agent-proxy.test": "1"}
-COM = ("example.com",)
-ORG = ("example.org",)
-NET = ("example.net",)
+COM = egress.Allowlist.of(["example.com"])
+ORG = egress.Allowlist.of(["example.org"])
+NET = egress.Allowlist.of(["example.net"])
+EMPTY = egress.Allowlist.of([])
 COM_URL = "https://example.com/"
 ORG_URL = "https://example.org/"
 OUTSIDE_URL = "https://1.1.1.1/"
@@ -117,13 +118,13 @@ class _Bench:
         return helper.logs(stdout=True, stderr=False).decode()
 
     def run(
-        self, network: egress.CageNetwork, domains: Sequence[str], *lines: str
+        self, network: egress.CageNetwork, allowlist: egress.Allowlist, *lines: str
     ) -> list[str]:
         call = CageCall(
             call_id=new_call_id(),
             image=self.image,
             action=_shell("\n".join(lines)),
-            grant=_grant(domains),
+            grant=_grant(allowlist),
             arguments={},
             network=network,
             overflow_dir=str(self.overflow_dir),
@@ -131,8 +132,8 @@ class _Bench:
         )
         return str(self.runner.run(call).content["stdout"]).splitlines()
 
-    def run_on_list(self, domains: Sequence[str], *lines: str) -> list[str]:
-        return self.run(egress.cage_network(domains), domains, *lines)
+    def run_on_list(self, allowlist: egress.Allowlist, *lines: str) -> list[str]:
+        return self.run(egress.cage_network(allowlist), allowlist, *lines)
 
     def tear_down(self) -> None:
         # ExitStack runs its callbacks last-registered first, and runs every
@@ -189,9 +190,14 @@ def _shell(script: str) -> CommandAction:
     )
 
 
-def _grant(domains: Sequence[str]) -> Grant:
+def _grant(allowlist: egress.Allowlist) -> Grant:
     return Grant.model_validate(
-        {"roots": [], "domains": list(domains), "credentials": {}}
+        {
+            "roots": [],
+            "domains": list(allowlist.domains),
+            "cidrs": list(allowlist.cidrs),
+            "credentials": {},
+        }
     )
 
 
@@ -223,9 +229,9 @@ def _remove_network(network: Network) -> None:
         network.remove()
 
 
-def _list_name(domains: Sequence[str]) -> str:
-    """Return the name of a list's network and of its proxy."""
-    return egress.network_name(egress.list_key(domains))
+def _list_name(allowlist: egress.Allowlist) -> str:
+    """Return the name of an allowlist's network and of its proxy."""
+    return egress.network_name(egress.list_key(allowlist))
 
 
 def _container_status(client: DockerClient, name: str) -> str | None:
@@ -281,15 +287,16 @@ def _nc(port: int) -> str:
     )
 
 
-def _write_instance_config(path: Path, lists: Sequence[Sequence[str]]) -> Path:
-    """Write an instance config with one grant per domain list, and return path."""
+def _write_instance_config(path: Path, lists: Sequence[egress.Allowlist]) -> Path:
+    """Write an instance config with one grant per allowlist, and return path."""
     grants = {
         f"probe.list_{index}": {
             "roots": [],
-            "domains": list(domains),
+            "domains": list(allowlist.domains),
+            "cidrs": list(allowlist.cidrs),
             "credentials": {},
         }
-        for index, domains in enumerate(lists)
+        for index, allowlist in enumerate(lists)
     }
     document = {
         "agent_tree": AGENT_TREE,
@@ -327,9 +334,9 @@ def _wait_for_cage(client: DockerClient, network_name: str) -> None:
     )
 
 
-def _wait_for_list_pruned(client: DockerClient, domains: Sequence[str]) -> None:
-    """Return once a list's proxy container and network are both gone."""
-    name = _list_name(domains)
+def _wait_for_list_pruned(client: DockerClient, allowlist: egress.Allowlist) -> None:
+    """Return once an allowlist's proxy container and network are both gone."""
+    name = _list_name(allowlist)
     deadline = time.monotonic() + PRUNE_SECONDS
     while time.monotonic() < deadline:
         if _container_status(client, name) is None and not _network_exists(
@@ -338,7 +345,7 @@ def _wait_for_list_pruned(client: DockerClient, domains: Sequence[str]) -> None:
             return
         time.sleep(POLL_SECONDS)
     pytest.fail(
-        f"the proxy and network of list {list(domains)!r} were not pruned"
+        f"the proxy and network of allowlist {allowlist!r} were not pruned"
         f" within {PRUNE_SECONDS} seconds"
     )
 
@@ -365,11 +372,11 @@ def test_a_cage_reaches_its_lists_domain_and_is_refused_another(
 
 def test_an_empty_list_cage_has_no_route_out(bench: _Bench) -> None:
     """No proxy variable, and no connection directly, via egress, or to an IP."""
-    bench.proxies.ensure([()])
-    network = egress.cage_network(())
+    bench.proxies.ensure([EMPTY])
+    network = egress.cage_network(EMPTY)
 
     lines = bench.run_on_list(
-        (),
+        EMPTY,
         "if env | grep -q HTTPS_PROXY; then echo proxy=set; else echo proxy=unset; fi",
         _curl(COM_URL),
         _curl(COM_URL, "--proxy", PROXY_URL),
@@ -407,7 +414,7 @@ def test_a_cage_reaches_no_other_lists_proxy(bench: _Bench) -> None:
 def test_a_direct_connection_to_an_outside_address_fails(bench: _Bench) -> None:
     """The example.com cage gets no connection to 1.1.1.1; a plain-bridge cage does."""
     bench.proxies.ensure([COM])
-    [control] = bench.run(bench.plain_bridge(), (), _curl(OUTSIDE_URL))
+    [control] = bench.run(bench.plain_bridge(), EMPTY, _curl(OUTSIDE_URL))
     if control.startswith("000 "):
         pytest.fail(
             f"inconclusive: a cage on a plain bridge got {control!r} from "

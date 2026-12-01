@@ -27,7 +27,7 @@ from agent_proxy import plugins
 from agent_proxy.audit import AuditError, AuditRecord, AuditWriter, audit_refusal
 from agent_proxy.auth import TokenRecord, TokenStore, TokenStoreError
 from agent_proxy.credentials import CredentialStore
-from agent_proxy.egress import EgressProxies, cage_network
+from agent_proxy.egress import Allowlist, EgressProxies, cage_network
 from agent_proxy.errors import ProxyError
 from agent_proxy.providers import ProvidedCredentials
 from agent_proxy.reload import (
@@ -377,7 +377,7 @@ class CallGateway:
                     action=snapshot.manifests[plugin].tools[action],
                     grant=grant,
                     arguments=call.arguments,
-                    network=cage_network(grant.domains),
+                    network=cage_network(Allowlist.of(grant.domains, grant.cidrs)),
                     overflow_dir=snapshot.config.overflow_dir,
                     max_cages=snapshot.config.max_cages,
                     provided=provided,

@@ -10,7 +10,7 @@ from typing import cast
 
 from agent_proxy.audit import AuditError, AuditRecord, AuditWriter, audit_refusal
 from agent_proxy.config import Grant, InstanceConfig, ProvidedCredential
-from agent_proxy.egress import cage_network
+from agent_proxy.egress import Allowlist, cage_network
 from agent_proxy.reload import Snapshot
 from agent_proxy.results import OUTPUT_CAP_BYTES, new_call_id
 from agent_proxy.runner import (
@@ -386,13 +386,14 @@ def _cage_call(snapshot: Snapshot, call_id: str, definition: _Definition) -> Cag
         grant=Grant.model_construct(
             roots=[],
             domains=entry.domains,
+            cidrs=entry.cidrs,
             credentials=entry.credentials,
             env=entry.env,
             timeout=entry.timeout,
             memory=None,
         ),
         arguments={},
-        network=cage_network(entry.domains),
+        network=cage_network(Allowlist.of(entry.domains, entry.cidrs)),
         overflow_dir=snapshot.config.overflow_dir,
         max_cages=snapshot.config.max_cages,
     )

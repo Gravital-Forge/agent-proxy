@@ -23,13 +23,14 @@ from agent_proxy.egress import (
     LABELS,
     PROXY_LOG_EXCERPT_BYTES,
     PROXY_READY_TIMEOUT_SECONDS,
+    Allowlist,
     CageNetwork,
     EgressConfigError,
     EgressError,
     EgressProxies,
     EgressStartError,
+    allowlists,
     cage_network,
-    domain_lists,
     list_key,
     network_name,
     proxy_status,
@@ -42,13 +43,34 @@ from agent_proxy.plugins import PluginImageError
 IMAGE = "ghcr.io/example/git@sha256:" + "a" * 64
 EMPTY_LIST_KEY = "e3b0c44298fc1c14"
 PROXY_VARIABLE = {"HTTPS_PROXY": "http://egress:1080"}
+PROXY_VARIABLES = {
+    "HTTPS_PROXY": "http://egress:1080",
+    "HTTP_PROXY": "http://egress:1080",
+    "http_proxy": "http://egress:1080",
+}
+METADATA_CIDR = "169.254.169.254/32"
 RENDERED_LISTS = [
-    pytest.param(["example.com"], id="one-domain"),
-    pytest.param(["github.com", "api.github.com"], id="two-domains"),
+    pytest.param(Allowlist.of(["example.com"]), id="one-domain"),
+    pytest.param(Allowlist.of(["github.com", "api.github.com"]), id="two-domains"),
     pytest.param(
-        ["b.example.org", "a.example.org", "c.example.net"], id="three-domains"
+        Allowlist.of(["b.example.org", "a.example.org", "c.example.net"]),
+        id="three-domains",
     ),
+    pytest.param(
+        Allowlist.of(["example.com"], [METADATA_CIDR, "10.0.0.0/8"]),
+        id="domains-and-cidrs",
+    ),
+    pytest.param(Allowlist.of([], [METADATA_CIDR]), id="cidrs-only"),
 ]
+# What render_config gave a list of two domains before allowlists held CIDRs.
+TWO_DOMAIN_CONFIG = (
+    b"dns:\n  listen: 127.0.0.1:53\n  proxy_ip: 127.0.0.1\nproxy:\n"
+    b"  http_listen: 127.0.0.1:80\n  https_listen: 127.0.0.1:443\n"
+    b"  tunnel_listen: :1080\nmetrics:\n  listen: 127.0.0.1:9090\ntls:\n"
+    b"  mode: sni-only\ntransforms:\n- name: allowlist\n  config:\n    domains:\n"
+    b"    - a.example.org\n    - b.example.org\n"
+)
+TWO_DOMAIN_KEY = "134f5ad0638d8891"
 KEY = "0123456789abcdef"
 PROXY_NAME = "apx-egress-0123456789abcdef"
 CONFIG_DIR = Path("/srv/egress/0123456789abcdef")
@@ -65,10 +87,11 @@ DOCKER_ERRORS = [
         requests.exceptions.ConnectionError("daemon said no"), id="connection-error"
     ),
 ]
-LISTED = ("example.com",)
+EMPTY = Allowlist.of([])
+LISTED = Allowlist.of(["example.com"])
 LISTED_KEY = list_key(LISTED)
 LISTED_NAME = network_name(LISTED_KEY)
-OTHER = ("api.github.com", "github.com")
+OTHER = Allowlist.of(["api.github.com", "github.com"])
 OTHER_KEY = list_key(OTHER)
 OTHER_NAME = network_name(OTHER_KEY)
 TEST_LABELS = MappingProxyType({"agent-proxy.test": "1"})
@@ -147,14 +170,19 @@ def _failing_reload(client: mock.MagicMock, error: Exception) -> None:
     _container(client).reload.side_effect = error
 
 
+def _lists(domains: list[str], cidrs: list[str] | None = None) -> dict[str, list[str]]:
+    """Return the domains and cidrs fields of a grant or a provider entry."""
+    return {"domains": domains, "cidrs": cidrs or []}
+
+
 def _instance_config(
-    scopes: dict[str, dict[str, list[str]]],
-    provided: dict[str, list[str]] | None = None,
+    scopes: dict[str, dict[str, dict[str, list[str]]]],
+    provided: dict[str, dict[str, list[str]]] | None = None,
 ) -> InstanceConfig:
-    """Return a config whose scopes map each grant key to its domains.
+    """Return a config whose scopes map each grant key to its _lists fields.
 
     provided maps each provided credential, whose provider is git.issue, to
-    its domains.
+    its _lists fields.
     """
     return InstanceConfig.model_validate(
         {
@@ -165,8 +193,8 @@ def _instance_config(
             "scopes": {
                 scope: {
                     "grants": {
-                        key: {"roots": [], "domains": domains, "credentials": {}}
-                        for key, domains in grants.items()
+                        key: {"roots": [], "credentials": {}} | lists
+                        for key, lists in grants.items()
                     }
                 }
                 for scope, grants in scopes.items()
@@ -175,10 +203,10 @@ def _instance_config(
                 name: {
                     "provider": "git.issue",
                     "credentials": {},
-                    "domains": domains,
                     "refresh_before": "10m",
                 }
-                for name, domains in (provided or {}).items()
+                | lists
+                for name, lists in (provided or {}).items()
             },
         }
     )
@@ -320,21 +348,61 @@ def test_each_egress_error_derives_from_its_base(
     assert issubclass(error_class, base)
 
 
-def test_list_key_hashes_the_sorted_domains_joined_by_newlines() -> None:
-    """The key is the first 16 hex digits of the SHA-256 of the sorted list."""
-    expected = hashlib.sha256(b"a.example.com\nb.example.com").hexdigest()[:16]
+def test_allowlist_of_sorts_its_domains_and_its_cidrs() -> None:
+    """The helper gives an allowlist whose two tuples are sorted."""
+    allowlist = Allowlist.of(["b.io", "a.io"], ["10.0.0.0/8", "1.0.0.0/8"])
 
-    assert list_key(["b.example.com", "a.example.com"]) == expected
-
-
-def test_list_key_is_the_same_for_the_same_domains_in_any_order() -> None:
-    """Two orders of one list give one key."""
-    assert list_key(["c.io", "a.io", "b.io"]) == list_key(["b.io", "c.io", "a.io"])
+    assert allowlist == Allowlist(
+        domains=("a.io", "b.io"), cidrs=("1.0.0.0/8", "10.0.0.0/8")
+    )
 
 
-def test_list_key_of_the_empty_list_hashes_the_empty_string() -> None:
-    """The empty list has a key like any other list."""
-    assert list_key([]) == EMPTY_LIST_KEY
+def test_allowlist_of_gives_no_cidrs_by_default() -> None:
+    """An allowlist built from domains alone holds no CIDR."""
+    assert Allowlist.of(["a.io"]).cidrs == ()
+
+
+def test_allowlists_equal_after_sorting_count_once_in_a_set() -> None:
+    """An allowlist is a hashable value, equal to any built from the same lists."""
+    assert len({Allowlist.of(["b.io", "a.io"]), Allowlist.of(["a.io", "b.io"])}) == 1
+
+
+def test_an_allowlist_is_frozen() -> None:
+    """An allowlist refuses assignment."""
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        LISTED.domains = ()
+
+
+def test_list_key_hashes_the_sorted_domains_then_the_sorted_cidrs() -> None:
+    """The key is the first 16 hex digits of the SHA-256 of both lists joined."""
+    expected = hashlib.sha256(b"a.io\nb.io\n1.0.0.0/8\n10.0.0.0/8").hexdigest()[:16]
+
+    assert list_key(Allowlist.of(["b.io", "a.io"], ["10.0.0.0/8", "1.0.0.0/8"])) == (
+        expected
+    )
+
+
+def test_list_key_without_cidrs_is_the_key_of_the_domain_list_alone() -> None:
+    """An allowlist with no CIDRs keys as its domain list keyed before CIDRs."""
+    assert list_key(Allowlist.of(["b.example.org", "a.example.org"])) == (
+        TWO_DOMAIN_KEY
+    )
+
+
+def test_list_key_tells_apart_allowlists_that_differ_only_in_cidrs() -> None:
+    """Two grants share a proxy only when both their lists match."""
+    keys = {
+        list_key(Allowlist.of(["a.io"])),
+        list_key(Allowlist.of(["a.io"], ["10.0.0.0/8"])),
+        list_key(Allowlist.of(["a.io"], [METADATA_CIDR])),
+    }
+
+    assert len(keys) == 3
+
+
+def test_list_key_of_the_empty_allowlist_hashes_the_empty_string() -> None:
+    """The empty allowlist has a key like any other allowlist."""
+    assert list_key(EMPTY) == EMPTY_LIST_KEY
 
 
 def test_network_name_prefixes_the_key() -> None:
@@ -348,61 +416,113 @@ def test_the_bridge_network_has_its_fixed_name() -> None:
 
 
 def test_cage_network_gives_a_listed_cage_its_network_and_the_proxy_variable() -> None:
-    """A non-empty list names its network and sets only HTTPS_PROXY."""
-    assert cage_network(["b.io", "a.io"]) == CageNetwork(
-        name=network_name(list_key(["a.io", "b.io"])), environment=PROXY_VARIABLE
+    """An allowlist of domains alone names its network and sets only HTTPS_PROXY."""
+    assert cage_network(Allowlist.of(["b.io", "a.io"])) == CageNetwork(
+        name=network_name(list_key(Allowlist.of(["a.io", "b.io"]))),
+        environment=PROXY_VARIABLE,
     )
 
 
-def test_cage_network_gives_the_empty_list_its_network_and_no_variable() -> None:
-    """The empty list's network holds no proxy, so the cage gets no variable."""
-    assert cage_network([]) == CageNetwork(
+def test_cage_network_gives_a_cage_with_cidrs_both_plain_http_variables() -> None:
+    """A CIDR is reached over plain HTTP, through HTTP_PROXY or http_proxy."""
+    allowlist = Allowlist.of(["a.io"], [METADATA_CIDR])
+
+    assert cage_network(allowlist) == CageNetwork(
+        name=network_name(list_key(allowlist)), environment=PROXY_VARIABLES
+    )
+
+
+def test_cage_network_gives_a_cidr_only_cage_all_three_proxy_variables() -> None:
+    """An allowlist with no domains but a CIDR still has a proxy to name."""
+    allowlist = Allowlist.of([], ["10.0.0.0/8"])
+
+    assert cage_network(allowlist) == CageNetwork(
+        name=network_name(list_key(allowlist)), environment=PROXY_VARIABLES
+    )
+
+
+def test_cage_network_gives_the_empty_allowlist_its_network_and_no_variable() -> None:
+    """The empty allowlist's network holds no proxy, so the cage gets no variable."""
+    assert cage_network(EMPTY) == CageNetwork(
         name=f"apx-egress-{EMPTY_LIST_KEY}", environment={}
     )
 
 
 def test_cage_network_is_frozen() -> None:
     """A cage network refuses assignment."""
-    network = cage_network([])
+    network = cage_network(EMPTY)
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         network.name = "apx-egress-other"
 
 
-def test_domain_lists_returns_each_distinct_sorted_list_of_every_scope() -> None:
-    """Lists equal after sorting count once, and the empty list counts too."""
+def test_allowlists_returns_each_distinct_sorted_allowlist_of_every_scope() -> None:
+    """Allowlists equal after sorting count once, and the empty one counts too."""
     config = _instance_config(
         {
-            "dev": {"git.clone": ["b.io", "a.io"], "git.fetch": ["c.io"]},
-            "ops": {"git.clone": ["a.io", "b.io"], "git.push": []},
+            "dev": {
+                "git.clone": _lists(["b.io", "a.io"]),
+                "git.fetch": _lists(["c.io"]),
+            },
+            "ops": {"git.clone": _lists(["a.io", "b.io"]), "git.push": _lists([])},
         }
     )
 
-    assert domain_lists(config) == {("a.io", "b.io"), ("c.io",), ()}
+    assert allowlists(config) == {
+        Allowlist.of(["a.io", "b.io"]),
+        Allowlist.of(["c.io"]),
+        EMPTY,
+    }
 
 
-def test_domain_lists_leaves_out_the_empty_list_when_no_grant_names_it() -> None:
-    """The empty tuple is there only for a grant with domains: []."""
-    config = _instance_config({"dev": {"git.clone": ["a.io"]}})
+def test_allowlists_leaves_out_the_empty_allowlist_when_no_grant_names_it() -> None:
+    """The empty allowlist is there only for a grant that allows nothing."""
+    config = _instance_config({"dev": {"git.clone": _lists(["a.io"])}})
 
-    assert domain_lists(config) == {("a.io",)}
+    assert allowlists(config) == {Allowlist.of(["a.io"])}
 
 
-def test_domain_lists_holds_each_provided_credential_s_sorted_list() -> None:
-    """A provider entry's domains join the grants' lists, sorted, counted once."""
+def test_allowlists_tells_apart_grants_whose_cidrs_differ() -> None:
+    """A grant's sorted CIDRs are part of its allowlist."""
     config = _instance_config(
-        {"dev": {"git.clone": ["a.io"]}},
-        {"first": ["d.io", "c.io"], "second": ["c.io", "d.io"], "third": ["a.io"]},
+        {
+            "dev": {
+                "git.clone": _lists(["a.io"]),
+                "git.fetch": _lists(["a.io"], ["10.0.0.0/8", METADATA_CIDR]),
+                "git.push": _lists([], [METADATA_CIDR, "10.0.0.0/8"]),
+            },
+        }
     )
 
-    assert domain_lists(config) == {("a.io",), ("c.io", "d.io")}
+    assert allowlists(config) == {
+        Allowlist.of(["a.io"]),
+        Allowlist.of(["a.io"], ["10.0.0.0/8", METADATA_CIDR]),
+        Allowlist.of([], ["10.0.0.0/8", METADATA_CIDR]),
+    }
 
 
-def test_proxy_status_returns_the_status_of_the_list_s_proxy() -> None:
-    """The proxy is looked up by the name its list's key gives it."""
+def test_allowlists_holds_each_provided_credential_s_sorted_allowlist() -> None:
+    """A provider entry's lists join the grants' allowlists, sorted, counted once."""
+    config = _instance_config(
+        {"dev": {"git.clone": _lists(["a.io"])}},
+        {
+            "first": _lists(["d.io", "c.io"], ["10.0.0.0/8", METADATA_CIDR]),
+            "second": _lists(["c.io", "d.io"], [METADATA_CIDR, "10.0.0.0/8"]),
+            "third": _lists(["a.io"]),
+        },
+    )
+
+    assert allowlists(config) == {
+        Allowlist.of(["a.io"]),
+        Allowlist.of(["c.io", "d.io"], ["10.0.0.0/8", METADATA_CIDR]),
+    }
+
+
+def test_proxy_status_returns_the_status_of_the_allowlist_s_proxy() -> None:
+    """The proxy is looked up by the name its allowlist's key gives it."""
     client = _docker(proxy=_proxy(status="exited"))
 
-    assert proxy_status(client, ["example.com"]) == "exited"
+    assert proxy_status(client, Allowlist.of(["example.com"])) == "exited"
     client.containers.get.assert_called_once_with(LISTED_NAME)
 
 
@@ -430,7 +550,7 @@ def test_proxy_status_refuses_a_failed_lookup(error: Exception) -> None:
 
 def test_render_config_renders_the_proxy_config_with_the_domains_sorted() -> None:
     """The UTF-8 YAML parses to exactly the proxy config, and nothing else."""
-    rendered = render_config(["b.example.org", "a.example.org"])
+    rendered = render_config(Allowlist.of(["b.example.org", "a.example.org"]))
 
     assert yaml.safe_load(rendered.decode("utf-8")) == {
         "dns": {"listen": "127.0.0.1:53", "proxy_ip": "127.0.0.1"},
@@ -450,27 +570,102 @@ def test_render_config_renders_the_proxy_config_with_the_domains_sorted() -> Non
     }
 
 
-@pytest.mark.parametrize("domains", RENDERED_LISTS)
-def test_render_config_leaves_no_place_for_a_source_ip_rule(
+def test_render_config_without_cidrs_is_the_config_of_the_domain_list_alone() -> None:
+    """An allowlist with no CIDRs renders byte for byte as before CIDRs.
+
+    So a proxy running from an older config is kept, not replaced.
+    """
+    assert render_config(Allowlist.of(["b.example.org", "a.example.org"])) == (
+        TWO_DOMAIN_CONFIG
+    )
+
+
+def test_render_config_renders_the_cidrs_sorted_after_the_domains() -> None:
+    """The allowlist transform names both lists, each sorted."""
+    rendered = render_config(Allowlist.of(["a.io"], ["10.0.0.0/8", "1.0.0.0/8"]))
+
+    assert yaml.safe_load(rendered)["transforms"] == [
+        {
+            "name": "allowlist",
+            "config": {"domains": ["a.io"], "cidrs": ["1.0.0.0/8", "10.0.0.0/8"]},
+        }
+    ]
+
+
+def test_render_config_renders_an_empty_domain_list_for_cidrs_alone() -> None:
+    """A CIDR-only allowlist still names its domains, as an empty list."""
+    rendered = render_config(Allowlist.of([], ["10.0.0.0/8"]))
+
+    assert yaml.safe_load(rendered)["transforms"] == [
+        {"name": "allowlist", "config": {"domains": [], "cidrs": ["10.0.0.0/8"]}}
+    ]
+
+
+@pytest.mark.parametrize(
+    "domains", [pytest.param(["a.io"], id="with-domains"), pytest.param([], id="alone")]
+)
+def test_render_config_lifts_the_metadata_address_for_its_exact_entry(
     domains: list[str],
 ) -> None:
+    """The deny list is the default without 169.254.169.254/32, in its order."""
+    rendered = render_config(Allowlist.of(domains, ["10.0.0.0/8", METADATA_CIDR]))
+
+    assert yaml.safe_load(rendered)["proxy"] == {
+        "http_listen": "127.0.0.1:80",
+        "https_listen": "127.0.0.1:443",
+        "tunnel_listen": ":1080",
+        "upstream_deny_cidrs": [
+            "fd00:ec2::254/128",
+            "fd20:ce::254/128",
+            "127.0.0.0/8",
+            "::1/128",
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "cidrs",
+    [
+        pytest.param(["169.254.0.0/16"], id="a-range-holding-the-address"),
+        pytest.param(["10.0.0.0/8"], id="another-range"),
+        pytest.param([], id="no-cidrs"),
+    ],
+)
+def test_render_config_leaves_the_deny_list_to_the_default_otherwise(
+    cidrs: list[str],
+) -> None:
+    """Only the exact metadata entry renders a deny list; the default keeps it."""
+    rendered = render_config(Allowlist.of(["a.io"], cidrs))
+
+    assert "upstream_deny_cidrs" not in yaml.safe_load(rendered)["proxy"]
+
+
+@pytest.mark.parametrize("allowlist", RENDERED_LISTS)
+def test_render_config_leaves_no_place_for_a_source_ip_rule(
+    allowlist: Allowlist,
+) -> None:
     """No key at any depth is source_ip or rules."""
-    keys = set(_keys(yaml.safe_load(render_config(domains))))
+    keys = set(_keys(yaml.safe_load(render_config(allowlist))))
 
     assert "source_ip" not in keys
     assert "rules" not in keys
 
 
-@pytest.mark.parametrize("domains", RENDERED_LISTS)
-def test_render_config_turns_the_management_listener_off(domains: list[str]) -> None:
+@pytest.mark.parametrize("allowlist", RENDERED_LISTS)
+def test_render_config_turns_the_management_listener_off(
+    allowlist: Allowlist,
+) -> None:
     """No key at any depth is management."""
-    assert "management" not in set(_keys(yaml.safe_load(render_config(domains))))
+    assert "management" not in set(_keys(yaml.safe_load(render_config(allowlist))))
 
 
-def test_render_config_refuses_the_empty_list() -> None:
+def test_render_config_refuses_the_empty_allowlist() -> None:
     """A proxy with nothing to allow is refused."""
-    with pytest.raises(EgressConfigError, match="at least one domain"):
-        render_config([])
+    with pytest.raises(
+        EgressConfigError,
+        match="at least one domain or CIDR, got an empty allowlist",
+    ):
+        render_config(EMPTY)
 
 
 @pytest.mark.parametrize(
@@ -489,7 +684,7 @@ def test_render_config_refuses_a_domain_the_pattern_does_not_fully_match(
 ) -> None:
     """The refusal names the offending domain."""
     with pytest.raises(EgressConfigError, match=re.escape(repr(domain))):
-        render_config(["github.com", domain])
+        render_config(Allowlist.of(["github.com", domain]))
 
 
 def test_the_proxy_image_is_the_pinned_iron_proxy() -> None:
@@ -839,13 +1034,13 @@ def test_ensure_creates_nothing_that_is_present(
     started.assert_not_called()
 
 
-def test_ensure_gives_the_empty_list_a_network_and_no_proxy(
+def test_ensure_gives_the_empty_allowlist_a_network_and_no_proxy(
     tmp_path: Path, started: mock.MagicMock
 ) -> None:
-    """The empty list's network holds no proxy, so no config is written."""
+    """The empty allowlist's network holds no proxy, so no config is written."""
     client = _docker(networks={BRIDGE_NETWORK})
 
-    EgressProxies(client, tmp_path).ensure([()])
+    EgressProxies(client, tmp_path).ensure([EMPTY])
 
     assert client.networks.create.call_args_list == [
         _network_call(network_name(EMPTY_LIST_KEY), EMPTY_LIST_KEY, internal=True)
@@ -883,6 +1078,22 @@ def test_ensure_starts_a_proxy_for_each_listed_list(
         mock.call(client, LISTED_KEY, tmp_path / LISTED_NAME),
         mock.call(client, OTHER_KEY, tmp_path / OTHER_NAME),
     ]
+
+
+def test_ensure_starts_a_proxy_for_a_cidr_only_allowlist_from_its_config(
+    tmp_path: Path, started: mock.MagicMock
+) -> None:
+    """An allowlist with CIDRs and no domains is not empty, so it gets a proxy."""
+    allowlist = Allowlist.of([], [METADATA_CIDR])
+    key = list_key(allowlist)
+    client = _docker()
+
+    EgressProxies(client, tmp_path).ensure([allowlist])
+
+    started.assert_called_once_with(client, key, tmp_path / network_name(key))
+    assert (tmp_path / network_name(key) / "proxy.yaml").read_bytes() == (
+        render_config(allowlist)
+    )
 
 
 @pytest.mark.usefixtures("started")
@@ -968,7 +1179,9 @@ def test_a_failed_config_write_raises_egress_error_and_leaves_no_staging_file(
             render_config(LISTED),
             id="another-image",
         ),
-        pytest.param({}, render_config(["example.org"]), id="another-config"),
+        pytest.param(
+            {}, render_config(Allowlist.of(["example.org"])), id="another-config"
+        ),
         pytest.param({}, None, id="no-config"),
     ],
 )
@@ -1085,6 +1298,20 @@ def test_prune_removes_only_unlisted_proxies_with_their_config_directories(
     dropped.remove.assert_called_once_with(force=True)
     assert (tmp_path / LISTED_NAME / "proxy.yaml").exists()
     assert not (tmp_path / OTHER_NAME).exists()
+
+
+def test_prune_removes_the_proxy_of_an_allowlist_whose_cidrs_are_gone(
+    tmp_path: Path,
+) -> None:
+    """The same domains with other CIDRs name another proxy, which goes."""
+    with_cidrs = list_key(Allowlist.of(["example.com"], [METADATA_CIDR]))
+    kept, dropped = _egress_container(LISTED_KEY), _egress_container(with_cidrs)
+    client = _labelled(containers=[kept, dropped])
+
+    EgressProxies(client, tmp_path).prune([LISTED])
+
+    kept.remove.assert_not_called()
+    dropped.remove.assert_called_once_with(force=True)
 
 
 def test_prune_removes_only_unlisted_networks_and_never_the_bridge(
