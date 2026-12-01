@@ -1,5 +1,6 @@
 """The rules every proxy module shares, and the instance config they govern."""
 
+import ipaddress
 import re
 from collections import Counter
 from collections.abc import Hashable, Iterator, Mapping, Sequence
@@ -36,6 +37,14 @@ DOMAIN_PATTERN = (
     r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 PROXY_ENV_NAME = "HTTPS_PROXY"
+HTTP_PROXY_ENV_NAME = "HTTP_PROXY"
+# iron-proxy's default deny list, less 169.254.169.254/32, in its order.
+ALWAYS_DENIED_CIDRS = (
+    "fd00:ec2::254/128",
+    "fd20:ce::254/128",
+    "127.0.0.0/8",
+    "::1/128",
+)
 ROOTS_ENV_NAME = "AGENT_PROXY_ROOTS"
 MEMORY_PATTERN = r"^[1-9][0-9]*[mg]$"
 # A cage's /tmp is a 64 MiB tmpfs, whose pages count against the cage's memory.
@@ -51,8 +60,11 @@ _MEMORY_UNITS = {"m": 2**20, "g": 2**30}
 
 _RESERVED_ENV_SETTERS = {
     PROXY_ENV_NAME: "the egress proxy",
+    HTTP_PROXY_ENV_NAME: "the egress proxy",
     ROOTS_ENV_NAME: "the core",
 }
+# A mapped form such as ::ffff:127.0.0.1 would otherwise reach a denied IPv4 address.
+_IPV4_MAPPED_BLOCK = ipaddress.IPv6Network("::ffff:0:0/96")
 _RESERVED_PLUGIN_NAME = "agent-proxy"
 
 
@@ -250,6 +262,7 @@ class Grant(BaseModel):
 
     roots: list[Root]
     domains: list[Domain]
+    cidrs: list[str] = Field(default_factory=list)
     credentials: dict[Name, EnvMount | FileMount]
     timeout: OptionalDuration = None
     memory: Memory = None
@@ -271,6 +284,7 @@ class ProvidedCredential(BaseModel):
     credentials: dict[Name, EnvMount | FileMount]
     env: dict[EnvName, str] = Field(default_factory=dict)
     domains: list[Domain]
+    cidrs: list[str] = Field(default_factory=list)
     refresh_before: Duration
     max_age: OptionalDuration = None
     timeout: OptionalDuration = None
@@ -368,6 +382,44 @@ def _duplicate_domain_failures(where: str, domains: Sequence[str]) -> Iterator[s
             yield f"{where}: {domain!r} is named more than once"
 
 
+def _cidr_entry_failure(field: str, entry: str) -> str | None:
+    try:
+        network = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return f"{field} must be an IPv4 or IPv6 network, got {entry!r}"
+    if network.network_address != ipaddress.ip_interface(entry).ip:
+        return (
+            f"{field} must have no host bits set, as in {str(network)!r}, got {entry!r}"
+        )
+    if str(network) != entry:
+        return f"{field} must be written {str(network)!r}, got {entry!r}"
+    for denied in ALWAYS_DENIED_CIDRS:
+        if network.overlaps(ipaddress.ip_network(denied)):
+            return (
+                f"{field} must not overlap {denied!r}, which stays denied, "
+                f"got {entry!r}"
+            )
+    if network.overlaps(_IPV4_MAPPED_BLOCK):
+        return (
+            f"{field} must not overlap the IPv4-mapped block "
+            f"{str(_IPV4_MAPPED_BLOCK)!r}, got {entry!r}"
+        )
+    return None
+
+
+def _cidr_failures(where: str, cidrs: Sequence[str]) -> Iterator[str]:
+    first_index: dict[str, int] = {}
+    for index, entry in enumerate(cidrs):
+        field = f"{where}.{index}"
+        failure = _cidr_entry_failure(field, entry)
+        if failure is None:
+            first = first_index.setdefault(entry, index)
+            if first != index:
+                failure = f"{field} must not repeat entry {first}, got {entry!r}"
+        if failure is not None:
+            yield failure
+
+
 def _reserved_env_failures(
     where: str, credentials: Mapping[str, EnvMount | FileMount]
 ) -> Iterator[str]:
@@ -452,6 +504,7 @@ class InstanceConfig(BaseModel):
             yield from _inside_tree_failures(field, root.path, self.agent_tree)
             yield from _overflow_overlap_failures(field, root.path, self.overflow_dir)
         yield from _duplicate_domain_failures(f"{where}.domains", grant.domains)
+        yield from _cidr_failures(f"{where}.cidrs", grant.cidrs)
         yield from _mount_failures(f"{where}.credentials", grant.credentials)
         yield from _reserved_env_failures(f"{where}.credentials", grant.credentials)
         yield from _grant_env_failures(where, grant.env, grant.credentials)
@@ -475,6 +528,7 @@ class InstanceConfig(BaseModel):
                     f"credentials, got provided credential {name!r}"
                 )
         yield from _duplicate_domain_failures(f"{where}.domains", entry.domains)
+        yield from _cidr_failures(f"{where}.cidrs", entry.cidrs)
         yield from _mount_failures(f"{where}.credentials", entry.credentials)
         yield from _reserved_env_failures(f"{where}.credentials", entry.credentials)
         yield from _grant_env_failures(where, entry.env, entry.credentials)
