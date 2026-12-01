@@ -185,7 +185,7 @@ def test_script_with_an_unknown_option_prints_its_usage_before_the_root_check(
 def test_parse_arguments_sets_the_options_and_the_positional_arguments(
     script: str, arguments: str, expected: dict[str, str]
 ) -> None:
-    """The options before the positional arguments set their globals, or the defaults."""
+    """The options before the positional arguments set their globals or defaults."""
     positional = (
         {"agent": "agent-01", "port": "8100", "config_file": "/c"}
         if script == "provision-instance.sh"
