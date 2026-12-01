@@ -56,12 +56,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def request_token(
-    installation_id: str, jwt: str, narrowing: Narrowing
+    installation_id: str, jwt: str, narrowing: Narrowing | None = None
 ) -> InstallationToken:
     """Return the token GitHub issues for the installation, asked with the App's JWT.
 
     The request follows no redirect, so the JWT goes to the API host and
-    nowhere else. The body is empty unless narrowing sets a member.
+    nowhere else. The body is empty unless narrowing sets a member; None
+    narrows nothing.
 
     Raises:
         ProviderError: the answer is not a 201 holding a token and its
@@ -90,8 +91,10 @@ def request_token(
     return _issued_token(path, body)
 
 
-def _narrowing_body(narrowing: Narrowing) -> bytes:
+def _narrowing_body(narrowing: Narrowing | None) -> bytes:
     """Return the JSON body for narrowing, or an empty body when it sets nothing."""
+    if narrowing is None:
+        return b""
     members: dict[str, object] = {}
     if narrowing.repositories is not None:
         members["repositories"] = list(narrowing.repositories)
