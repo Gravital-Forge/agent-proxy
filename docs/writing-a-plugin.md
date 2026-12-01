@@ -121,9 +121,11 @@ those of every action, and does not state `input_schema`, `output_schema`, `argv
 
 Its inputs reach it through the cage alone: the stored credentials and the `env` of the provided
 credential's entry. The core owns the form of its output. No grant can name a provider action, so no
-agent sees it as a tool. `credentials` declares what the action expects, as for every action, and
-the provided credential's entry supplies each one, in the forms that
-[Provided credentials](reference.md#provided-credentials) gives.
+agent sees it as a tool. `credentials` declares what the action expects, as for every action. The
+core does not check the provided credential's entry against it: the entry supplies each declared
+credential, some of them, or none, in the forms that
+[Provided credentials](reference.md#provided-credentials) gives. So a provider must expect a cage
+that lacks a declared credential.
 
 A run succeeds when it exits 0 and its stdout, within the output cap, is one UTF-8 JSON object with
 these members and no other:
@@ -208,7 +210,8 @@ gives.
 
 - The cage reaches the web only through the proxy that `HTTPS_PROXY` names, so use a tool that
   honours that variable. The proxy passes each host the grant names, and each literal IP address
-  inside a CIDR the grant names, and refuses any other.
+  that a CIDR of the grant opens under the rules of the `cidrs` field in
+  [A scope's grants](reference.md#a-scopes-grants), and refuses any other.
 - A cage whose grant names a CIDR also gets `HTTP_PROXY` and `http_proxy`, set to the same proxy,
   for plain HTTP to those addresses. curl reads only `http_proxy`; Python's urllib reads either. Any
   other cage gets no proxy variable for plain HTTP.

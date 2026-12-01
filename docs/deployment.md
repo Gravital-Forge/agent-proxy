@@ -138,11 +138,11 @@ These phrases stand for the way the script reaches the service user and the agen
   could reach a file outside it. Such steps run as the agent instead.
 
 1. `check_arguments` checks that the agent exists, that the service user's name is at most 32
-   characters, that the port is an integer from 1 to 65535, that the bind address passes the start
-   script's check, that a given `<version>` is `<major>.<minor>.<patch>`, that the config file is a
-   readable regular file, and that the agent's tree is a directory. It reads the agent's home, the
-   tree's realpath, and the agent's group as `id -gn agent-01`. It stops when the tree's realpath
-   does not lie strictly inside the realpath of the home;
+   characters, that the port is an integer from 1 to 65535, that the bind address passes the same
+   check the start script runs, that a given `<version>` is `<major>.<minor>.<patch>`, that the
+   config file is a readable regular file, and that the agent's tree is a directory. It reads the
+   agent's home, the tree's realpath, and the agent's group as `id -gn agent-01`. It stops when the
+   tree's realpath does not lie strictly inside the realpath of the home;
    [The tree inside the home](architecture.md#the-tree-inside-the-home) gives why.
 2. `create_service_user` creates the service user with
    `useradd --create-home --shell /usr/sbin/nologin agentproxy-agent-01`. The service user then
@@ -351,7 +351,7 @@ the host's address on that network. Never bind `0.0.0.0` or `::` without a front
 because the instance then serves every network the host reaches, and each token crosses it in clear.
 
 The bind address is fixed when the container is created, so changing it means removing the container
-first, as step 15 of [Provisioning](#provisioning) gives.
+first, as the `start_instance` step of [Provisioning](#provisioning) gives.
 
 [Known limits](architecture.md#known-limits) gives what a shared instance lets one developer's calls
 do to the others.

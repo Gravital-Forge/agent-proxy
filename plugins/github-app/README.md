@@ -131,7 +131,8 @@ provided_credentials:
     refresh_before: 10m
 ```
 
-The manifest declares the key file, but the core requires no entry to pass it.
+The manifest declares the key file, and the entry passes none, as
+[A provider action](../../docs/writing-a-plugin.md#a-provider-action) allows.
 
 ## The App's permissions
 

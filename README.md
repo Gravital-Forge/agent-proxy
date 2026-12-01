@@ -82,7 +82,8 @@ Each plugin is an image whose actions run in a cage. The repository holds these 
 - [`docs/architecture.md`](docs/architecture.md) describes what is built and why, and cites the code
   by path.
 - [`docs/deployment.md`](docs/deployment.md) tells the operator how to provision, start, check, tear
-  down, and upgrade one agent's instance, and why each part of the setup is needed.
+  down, and upgrade one agent's instance, and how to lay out one instance that many developers
+  share. It also says why each part of the setup is needed.
 - [`docs/reference.md`](docs/reference.md) gives the config file's fields, the operator command, and
   the results and refusals of a call.
 - [`docs/acceptance-checks.md`](docs/acceptance-checks.md) holds the checks the operator runs by
