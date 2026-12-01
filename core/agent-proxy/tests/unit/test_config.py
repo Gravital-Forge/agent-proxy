@@ -1114,6 +1114,11 @@ CIDR_REFUSALS = [
         id="ipv6-zone",
     ),
     pytest.param(
+        ["fe80::1%eth0/64"],
+        "cidrs.0 must carry no IPv6 zone, as in 'fe80::/64', got 'fe80::1%eth0/64'",
+        id="ipv6-zone-and-host-bits",
+    ),
+    pytest.param(
         ["2001:db8::0/32"],
         "cidrs.0 must be written '2001:db8::/32', got '2001:db8::0/32'",
         id="not-canonical",
