@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import secrets
+import socket
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -67,6 +68,7 @@ CHECK_HEADER = "SCOPE\tCHECK\tSUBJECT\tRESULT\tDETAIL"
 PULL_SCOPE = "pull"
 LEFT_CAGE_LABELS = {"agent-proxy.cage": "1", **TEST_LABELS}
 LEFT_CAGE_SECONDS = "300"
+TEST_NET_ADDRESS = "192.0.2.1"
 
 
 @dataclass(frozen=True)
@@ -535,3 +537,70 @@ def test_an_instance_removes_the_cages_left_on_its_daemon_before_it_serves(
         for container in (running, stopped, bystander):
             with contextlib.suppress(docker.errors.NotFound):
                 container.remove(force=True)
+
+
+def _primary_ipv4_address() -> str | None:
+    """Return the host's primary non-loopback IPv4 address, or None without one.
+
+    Connecting a UDP socket sends no packet; it only makes the kernel pick the
+    local address that routes to the TEST-NET-1 address.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect((TEST_NET_ADDRESS, 9))
+        except OSError:
+            return None
+        address = probe.getsockname()[0]
+    return None if address.startswith("127.") else address
+
+
+def test_an_instance_started_with_bind_serves_at_that_address(
+    docker_client: DockerClient,
+    labelled_instance_image: str,
+    pinned_plugin: str,
+    tmp_path: Path,
+) -> None:
+    """--bind publishes the instance on the host's address, and list_tools answers."""
+    address = _primary_ipv4_address()
+    if address is None:
+        pytest.fail(
+            "inconclusive: the host has no non-loopback IPv4 address, so there "
+            "is no address to bind the instance on"
+        )
+    tree = _make_tree(tmp_path)
+    config = {
+        "agent_tree": str(tree.agent_tree),
+        "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
+        "max_cages": 1,
+        "plugins": {"probe": pinned_plugin},
+        "scopes": {
+            PULL_SCOPE: {
+                "grants": {
+                    "probe.echo": {"roots": [], "domains": [], "credentials": {}}
+                }
+            }
+        },
+    }
+    _write_yaml(tree.config_dir / "config.yaml", config)
+    name = f"apx-it-bind-{secrets.token_hex(4)}"
+    port = free_port()
+
+    with removed_on_exit(docker_client, name):
+        started = run_start_script(
+            (
+                "--bind",
+                address,
+                labelled_instance_image,
+                name,
+                str(port),
+                str(tree.config_dir),
+                str(tree.state_dir),
+                str(tree.agent_tree),
+            )
+        )
+        assert started.returncode == 0, started.stderr
+        url = wait_for_mcp(docker_client, name, port, address)
+        mint = ["agent-proxy", "token", "mint", "--name", PULL_SCOPE]
+        token = exec_ok(name, [*mint, "--scope", PULL_SCOPE]).strip()
+
+        assert list_tools(url, token) == sorted([SELF_CHECK_TOOL, "probe_echo"])

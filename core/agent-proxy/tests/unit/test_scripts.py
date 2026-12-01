@@ -81,7 +81,11 @@ def test_script_refuses_a_non_root_user(name: str, arguments: tuple[str, ...]) -
 
 PROVISION_USAGE = (
     "usage: provision-instance.sh [--release VERSION] [--tree PATH] "
-    "<agent> <port> <config-file>"
+    "[--bind ADDRESS] <agent> <port> <config-file>"
+)
+START_USAGE = (
+    "usage: start-instance.sh [--bind ADDRESS] <image> <name> <port> "
+    "<config-dir> <state-dir> <agent-tree> [docker-run-option...]"
 )
 TEARDOWN_USAGE = "usage: teardown-instance.sh [--tree PATH] <agent>"
 BUILD_IMAGES_USAGE = "usage: build-images.sh <version> <registry> <source-url>"
@@ -160,7 +164,17 @@ def test_script_with_an_unknown_option_prints_its_usage_before_the_root_check(
         (
             "provision-instance.sh",
             "agent-01 8100 /c",
-            {"release_version": "", "tree_option": ""},
+            {"release_version": "", "tree_option": "", "bind_address": "127.0.0.1"},
+        ),
+        (
+            "provision-instance.sh",
+            "--bind 100.64.0.7 --tree /t agent-01 8100 /c",
+            {"tree_option": "/t", "bind_address": "100.64.0.7"},
+        ),
+        (
+            "provision-instance.sh",
+            "--release 0.1.0 --bind ::1 -- agent-01 8100 /c",
+            {"release_version": "0.1.0", "bind_address": "::1"},
         ),
         ("teardown-instance.sh", "--tree /t agent-01", {"tree_option": "/t"}),
         ("teardown-instance.sh", "-- agent-01", {"tree_option": ""}),
@@ -195,6 +209,9 @@ def test_parse_arguments_sets_the_options_and_the_positional_arguments(
         ("provision-instance.sh", "--tree", PROVISION_USAGE),
         ("provision-instance.sh", '--release "" agent-01 8100 /c', PROVISION_USAGE),
         ("provision-instance.sh", '--tree "" agent-01 8100 /c', PROVISION_USAGE),
+        ("provision-instance.sh", "--bind", PROVISION_USAGE),
+        ("provision-instance.sh", '--bind "" agent-01 8100 /c', PROVISION_USAGE),
+        ("provision-instance.sh", "--bind ::1 agent-01 8100", PROVISION_USAGE),
         ("provision-instance.sh", "--release 0.1.0 agent-01 8100", PROVISION_USAGE),
         ("teardown-instance.sh", "--bogus agent-01", TEARDOWN_USAGE),
         ("teardown-instance.sh", "--tree", TEARDOWN_USAGE),
@@ -307,7 +324,8 @@ def run_check_arguments(
         PASSWD_STUB
         + recording_stub("as_agent")
         + "id() { echo agents; }; "
-        + 'agent=agent-01 port=8100 config_file="$CONFIG_FILE" '
+        + "agent=agent-01 port=8100 bind_address=127.0.0.1 "
+        + 'config_file="$CONFIG_FILE" '
         + "service_user=agentproxy-agent-01 "
         + 'release_version="$RELEASE" tree_option="$TREE_OPTION"; '
         + f"check_arguments; {then_run}"
@@ -833,4 +851,317 @@ def test_provisioning_checks_the_home_right_after_it_grants_traverse() -> None:
     """Provisioning runs warn_open_home as the step after grant_home_traverse."""
     assert "    grant_home_traverse\n    warn_open_home\n" in function_body(
         "provision-instance.sh", "main"
+    )
+
+
+ACCEPTED_ADDRESSES = [
+    "127.0.0.1",
+    "0.0.0.0",  # noqa: S104 - the address is test data, never bound here
+    "100.64.1.2",
+    "255.255.255.255",
+    "::1",
+    "::",
+    "fd7a:115c:a1e0::1",
+    "2001:db8:0:0:0:0:0:1",
+    "::ffff:10.0.0.1",
+]
+REFUSED_ADDRESSES = [
+    "localhost",
+    "example.com",
+    "256.0.0.1",
+    "1.2.3.256",
+    "1.2.3",
+    "1.2.3.4.5",
+    "01.2.3.4",
+    "1.2.3.-4",
+    "10.0.0.1:80",
+    "::g",
+    "[::1]",
+    "fe80::1%eth0",
+    "1.2.3.4 ",
+    "--publish",
+]
+
+
+def bind_refusal(script: str, address: str) -> str:
+    """Return the line script prints on stderr for a refused bind address."""
+    return (
+        f"{script}: the bind address must be an IPv4 or IPv6 literal, got '{address}'\n"
+    )
+
+
+def test_both_scripts_share_one_bind_address_check() -> None:
+    """The two scripts check the bind address with the same function."""
+    assert function_body("start-instance.sh", "check_bind_address") == function_body(
+        "provision-instance.sh", "check_bind_address"
+    )
+
+
+@pytest.mark.parametrize("address", ACCEPTED_ADDRESSES)
+def test_provisioning_accepts_a_bind_address_literal(address: str) -> None:
+    """An IPv4 dotted quad or an IPv6 literal passes the check."""
+    result = run_sourced(
+        "provision-instance.sh",
+        'bind_address="$ADDRESS"; check_bind_address; echo checked',
+        {"ADDRESS": address},
+    )
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "checked\n", "")
+
+
+@pytest.mark.parametrize("address", [*REFUSED_ADDRESSES, ""])
+def test_provisioning_refuses_a_bind_address_that_is_no_literal(address: str) -> None:
+    """A hostname, an out-of-range octet, or any other text exits 1 naming the value."""
+    result = run_sourced(
+        "provision-instance.sh",
+        'bind_address="$ADDRESS"; check_bind_address; echo checked',
+        {"ADDRESS": address},
+    )
+
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == bind_refusal("provision-instance.sh", address)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("--bind",),
+        ("--bind", ""),
+        ("--bind", "::1", "img", "name", "8100", "/c", "/s"),
+        ("--bogus", "img", "name", "8100", "/c", "/s", "/t"),
+        ("img", "name", "8100", "/c", "/s"),
+    ],
+)
+def test_start_script_refuses_a_bad_command_line_with_the_usage(
+    tmp_path: Path, arguments: tuple[str, ...]
+) -> None:
+    """A bad --bind value, an unknown option, or too few arguments exits 2."""
+    result = run_start_script(tmp_path, *arguments)
+
+    assert (result.process.returncode, result.process.stdout) == (2, "")
+    assert result.process.stderr == f"{START_USAGE}\n"
+    assert result.docker_calls == []
+
+
+@pytest.mark.parametrize("address", ACCEPTED_ADDRESSES)
+def test_start_script_accepts_a_bind_address_literal(
+    tmp_path: Path, address: str
+) -> None:
+    """An IPv4 dotted quad or an IPv6 literal reaches docker run."""
+    result = run_start_script(tmp_path, "--bind", address, *start_positionals(tmp_path))
+
+    assert (result.process.returncode, result.process.stderr) == (0, "")
+    assert result.docker_calls[0][:2] == ["run", "-d"]
+
+
+@pytest.mark.parametrize("address", REFUSED_ADDRESSES)
+def test_start_script_refuses_a_bind_address_that_is_no_literal(
+    tmp_path: Path, address: str
+) -> None:
+    """A hostname, an out-of-range octet, or other text exits 1 before docker runs."""
+    result = run_start_script(tmp_path, "--bind", address, *start_positionals(tmp_path))
+
+    assert (result.process.returncode, result.process.stdout) == (1, "")
+    assert result.process.stderr == bind_refusal("start-instance.sh", address)
+    assert result.docker_calls == []
+
+
+@pytest.mark.parametrize(
+    ("bind_arguments", "publish"),
+    [
+        ((), "127.0.0.1:8100:8000"),
+        (("--bind", "127.0.0.1"), "127.0.0.1:8100:8000"),
+        (("--bind", "100.64.1.2"), "100.64.1.2:8100:8000"),
+        (("--bind", "0.0.0.0"), "0.0.0.0:8100:8000"),  # noqa: S104 - test data
+        (("--bind", "::1"), "[::1]:8100:8000"),
+        (("--bind", "fd7a:115c:a1e0::1"), "[fd7a:115c:a1e0::1]:8100:8000"),
+    ],
+)
+def test_start_script_publishes_container_port_8000_on_the_bind_address(
+    tmp_path: Path, bind_arguments: tuple[str, ...], publish: str
+) -> None:
+    """The publish argument holds the address, in brackets for IPv6."""
+    result = run_start_script(tmp_path, *bind_arguments, *start_positionals(tmp_path))
+
+    assert (result.process.returncode, result.process.stderr) == (0, "")
+    [run] = result.docker_calls
+    assert run[run.index("--publish") + 1] == publish
+
+
+def test_start_script_without_bind_runs_docker_with_todays_arguments(
+    tmp_path: Path,
+) -> None:
+    """Without --bind, docker run gets the arguments it got before the option."""
+    positionals = start_positionals(tmp_path)
+    config_dir, state_dir, agent_tree = positionals[3:]
+
+    result = run_start_script(tmp_path, *positionals, "--label", "extra=1")
+
+    assert (result.process.returncode, result.process.stderr) == (0, "")
+    assert result.docker_calls == [
+        [
+            "run",
+            "-d",
+            "--name",
+            "inst",
+            "--restart",
+            "unless-stopped",
+            "--user",
+            "0:0",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            "/tmp",  # noqa: S108 - a container path, not a host temp file
+            "--publish",
+            "127.0.0.1:8100:8000",
+            "--mount",
+            f"type=bind,source={tmp_path / 'docker.sock'},target=/var/run/docker.sock",
+            "--mount",
+            f"type=bind,source={config_dir},target=/etc/agent-proxy,readonly",
+            "--mount",
+            f"type=bind,source={state_dir},target={state_dir}",
+            "--mount",
+            f"type=bind,source={agent_tree},target={agent_tree}",
+            "--env",
+            f"AGENT_PROXY_STATE_DIR={state_dir}",
+            "--label",
+            "extra=1",
+            "img",
+        ]
+    ]
+
+
+def test_start_script_leaves_an_existing_container_as_it_stands(
+    tmp_path: Path,
+) -> None:
+    """An existing container starts without a new publish address."""
+    result = run_start_script(
+        tmp_path,
+        "--bind",
+        "100.64.1.2",
+        *start_positionals(tmp_path),
+        container_exists=True,
+    )
+
+    assert (result.process.returncode, result.process.stderr) == (0, "")
+    assert result.docker_calls == [["start", "inst"]]
+
+
+@pytest.mark.parametrize(
+    ("bind_address", "endpoint"),
+    [
+        ("127.0.0.1", "127.0.0.1:8100"),
+        ("100.64.1.2", "100.64.1.2:8100"),
+        ("::1", "[::1]:8100"),
+        ("fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]:8100"),
+    ],
+)
+def test_provisioning_passes_the_bind_address_on_and_reports_it(
+    tmp_path: Path, bind_address: str, endpoint: str
+) -> None:
+    """The start script gets --bind; the closing line names the address and the port."""
+    script_dir = tmp_path / "scripts"
+    script_dir.mkdir()
+    start_script = script_dir / "start-instance.sh"
+    start_script.write_text('#!/bin/sh\necho "$@" >> "$STUB_LOG"\n')
+    start_script.chmod(0o755)
+    body = (
+        f'script_dir="{script_dir}" docker_host=unix:///d.sock port=8100 '
+        'config_dir=/etc/c state_dir=/s agent_tree=/t bind_address="$ADDRESS"; '
+        "start_instance"
+    )
+
+    result = run_sourced(
+        "provision-instance.sh",
+        body,
+        {"ADDRESS": bind_address, "STUB_LOG": str(tmp_path / "stub.log")},
+    )
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert result.stdout == f"instance agent-proxy runs on {endpoint}\n"
+    assert stub_calls(tmp_path / "stub.log") == [
+        f"--bind {bind_address} agent-proxy:1 agent-proxy 8100 /etc/c /s /t"
+    ]
+
+
+def test_provisioning_checks_the_bind_address_with_the_other_arguments() -> None:
+    """check_arguments runs the bind check, before any step changes the host."""
+    assert "check_bind_address" in function_body(
+        "provision-instance.sh", "check_arguments"
+    )
+
+
+class StartRun:
+    """What a run of the start script did: the process and the docker calls it made."""
+
+    def __init__(
+        self, process: subprocess.CompletedProcess[str], docker_calls: list[list[str]]
+    ) -> None:
+        """Hold the finished process and the docker argument lists, one per call."""
+        self.process = process
+        self.docker_calls = docker_calls
+
+
+DOCKER_STUB = """#!/bin/sh
+if [ "$1 $2" = "container inspect" ]; then
+    [ -n "$STUB_CONTAINER_EXISTS" ] && echo false && exit 0
+    exit 1
+fi
+for argument in "$@"; do printf '%s\\037' "$argument" >> "$STUB_LOG"; done
+echo >> "$STUB_LOG"
+"""
+
+
+def start_positionals(tmp_path: Path) -> list[str]:
+    """Return start-instance.sh's six positional arguments, with real directories."""
+    config_dir = tmp_path / "config"
+    state_dir = tmp_path / "state"
+    agent_tree = tmp_path / "tree"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "config.yaml").write_text("{}\n")
+    state_dir.mkdir(exist_ok=True)
+    agent_tree.mkdir(exist_ok=True)
+    return [
+        "img",
+        "inst",
+        "8100",
+        str(config_dir.resolve()),
+        str(state_dir.resolve()),
+        str(agent_tree.resolve()),
+    ]
+
+
+def run_start_script(
+    tmp_path: Path, *arguments: str, container_exists: bool = False
+) -> StartRun:
+    """Run start-instance.sh with a docker stub first on PATH; return its calls.
+
+    The stub answers `container inspect` as the instance being absent, or present
+    and stopped, and records every other call, one argument list each.
+    """
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir(exist_ok=True)
+    docker = stub_dir / "docker"
+    docker.write_text(DOCKER_STUB)
+    docker.chmod(0o755)
+    stub_log = tmp_path / "docker.log"
+    process = subprocess.run(  # noqa: S603 - the tests pass their own arguments
+        [str(DOCKER_DIR / "start-instance.sh"), *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{stub_dir}:{os.environ['PATH']}",
+            "DOCKER_HOST": f"unix://{tmp_path / 'docker.sock'}",
+            "STUB_LOG": str(stub_log),
+            "STUB_CONTAINER_EXISTS": "1" if container_exists else "",
+        },
+    )
+    calls = stub_log.read_text().splitlines() if stub_log.exists() else []
+    return StartRun(
+        process, [call.removesuffix("\x1f").split("\x1f") for call in calls]
     )
