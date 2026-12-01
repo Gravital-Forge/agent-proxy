@@ -116,10 +116,15 @@ CONFIG = InstanceConfig.model_validate(
             "dev": {
                 "grants": {
                     "tools.echo": _grant(["example.com"]),
-                    "tools.count_bytes": _grant([], [METADATA_CIDR]),
+                    "tools.count_bytes": _grant([]),
                 }
             },
-            "ops": {"grants": {"other.echo": _grant([])}},
+            "ops": {
+                "grants": {
+                    "other.echo": _grant([]),
+                    "other.count_bytes": _grant([], [METADATA_CIDR]),
+                }
+            },
         },
     }
 )
@@ -528,11 +533,23 @@ def test_a_tool_name_splits_at_its_first_underscore(harness: Harness) -> None:
     assert call.action == TOOLS_MANIFEST.actions["count_bytes"]
 
 
+def test_a_grant_with_an_empty_allowlist_joins_the_network_with_no_proxy(
+    harness: Harness,
+) -> None:
+    """A grant with no domains and no CIDRs gives its cage call the empty network."""
+    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {})
+
+    [call] = harness.runner.calls
+    assert call.network == cage_network(Allowlist.of([]))
+
+
 def test_a_granted_call_joins_the_network_of_its_grant_s_cidrs(
     harness: Harness,
 ) -> None:
     """A grant's CIDRs reach its cage call's network, with no domains beside them."""
-    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {})
+    token = harness.store.mint("ops-bot", "ops", None)
+
+    harness.gateway.call(_bearer(token), "other_count_bytes", {})
 
     [call] = harness.runner.calls
     assert call.network == cage_network(Allowlist.of([], [METADATA_CIDR]))
