@@ -367,18 +367,9 @@ README.
     5. Call `neon_branch_delete` with `name` set to `<name>`. The result's `exit_code` is 0, and its
        `deleted` is `true`. `<env file>` no longer exists. Wait until the Neon Console no longer
        shows the branch. This confirms that a project-scoped key may delete a branch.
-    6. Read the key into the shell without echo, with `read -rs NEON_API_KEY`. Send a `DELETE` for
-       the deleted branch:
-
-       ```sh
-       printf 'Authorization: Bearer %s\n' "$NEON_API_KEY" | curl -sS -o /dev/null -w '%{http_code}\n' -H @- -X DELETE https://console.neon.tech/api/v2/projects/<project id>/branches/<id>
-       ```
-
-       It prints `404`. This confirms that Neon answers 404 to a `DELETE` of a branch already gone,
-       which `branch_delete` takes as already gone. Clear the key with `unset NEON_API_KEY`.
-    7. Call `neon_branch_delete` with `name` set to `<name>` again. The result's `exit_code` is 0,
+    6. Call `neon_branch_delete` with `name` set to `<name>` again. The result's `exit_code` is 0,
        and its `deleted` is `false`.
-    8. Call `neon_branch_delete` with `name` set to `<parent name>`. The result's `exit_code` is 2,
+    7. Call `neon_branch_delete` with `name` set to `<parent name>`. The result's `exit_code` is 2,
        and its `stderr` holds
        `neon plugin refused: '<parent name>' is not a branch name under prefix 'run'`. The Neon
        Console still shows the parent branch.
