@@ -28,7 +28,8 @@ So the plugin's tool surface is the whole limit:
   open the parent.
 - The URI and the password go to the file and nowhere else. They never reach `stdout`, `stderr`, or
   a result, so they never reach the agent's transcript.
-- Every branch carries Neon's `expires_at`, so Neon deletes a branch whose delete never came.
+- Every branch carries Neon's `expires_at`, so Neon deletes a branch whose delete never came. The
+  acceptance check "A Neon branch with a real key" confirms that Neon takes the field.
 
 ## The actions
 
@@ -184,8 +185,8 @@ The key is checked as the first request is made. The plugin refuses these:
   one is the executable's own exit code 2 with the reason on its `stderr`, not a result.
 
 The core refuses a call before a cage starts when the input fails the action's input schema. These
-calls fail it: any input to `branch_create`, a `branch_delete` with no `name` or a `name` over 100
-characters, and a member the schema does not name.
+calls fail it: an input to `branch_create` that holds any member, a `branch_delete` with no `name`
+or a `name` over 100 characters, and a member the schema does not name.
 
 ## Where the key and the URI go
 
