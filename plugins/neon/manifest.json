@@ -1,0 +1,62 @@
+{
+  "actions": {
+    "branch_create": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "NEON_API_KEY"}],
+      "timeout": "5m",
+      "executable": "/plugin/bin/branch_create",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "branch": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "id": {"type": "string"},
+              "expires_at": {"type": "string"},
+              "env_file": {"type": "string"}
+            },
+            "required": ["name", "id", "expires_at", "env_file"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
+    "branch_delete": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "maxLength": 100}
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "NEON_API_KEY"}],
+      "timeout": "2m",
+      "executable": "/plugin/bin/branch_delete",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "name": {"type": "string"},
+          "deleted": {"type": "boolean"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
