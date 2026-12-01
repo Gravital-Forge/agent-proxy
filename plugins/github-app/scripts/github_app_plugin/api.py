@@ -75,11 +75,11 @@ def request_token(
         "X-GitHub-Api-Version": API_VERSION,
         "User-Agent": USER_AGENT,
     }
-    body = _narrowing_body(narrowing)
-    if body:
+    narrowing_body = _narrowing_body(narrowing)
+    if narrowing_body:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(  # noqa: S310 - the URL is built from the API_URL constant
-        f"{API_URL}{path}", data=body, method="POST", headers=headers
+        f"{API_URL}{path}", data=narrowing_body, method="POST", headers=headers
     )
     try:
         status, body = _answer(request)

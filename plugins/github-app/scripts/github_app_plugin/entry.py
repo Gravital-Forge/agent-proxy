@@ -90,20 +90,21 @@ def _repositories(items: list[str]) -> tuple[str, ...]:
     Raises:
         ProviderError: a name is invalid or repeats, or there are too many.
     """
+    if len(items) > MAX_REPOSITORIES:
+        raise ProviderError(
+            f"{REPOSITORIES_NAME} holds {len(items)} names; "
+            f"GitHub allows at most {MAX_REPOSITORIES}"
+        )
+    seen: set[str] = set()
     for item in items:
         if not REPOSITORY_NAME.fullmatch(item) or item in {".", ".."}:
             raise ProviderError(
                 f"{REPOSITORIES_NAME} item {item!r} is not a repository name: "
                 "use 1 to 100 of A-Z a-z 0-9 . _ - and not . or .."
             )
-    repeated = [item for item in items if items.count(item) > 1]
-    if repeated:
-        raise ProviderError(f"{REPOSITORIES_NAME} repeats {repeated[0]!r}")
-    if len(items) > MAX_REPOSITORIES:
-        raise ProviderError(
-            f"{REPOSITORIES_NAME} holds {len(items)} names; "
-            f"GitHub allows at most {MAX_REPOSITORIES}"
-        )
+        if item in seen:
+            raise ProviderError(f"{REPOSITORIES_NAME} repeats {item!r}")
+        seen.add(item)
     return tuple(items)
 
 
