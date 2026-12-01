@@ -78,3 +78,6 @@ sequence = [
     { cmd = "coverage run --source=scripts/neon_plugin -m pytest --showlocals tests/unit" },
     { cmd = "coverage report" },
 ]
+
+[tool.poe.tasks.test-integration]
+cmd = "pytest --showlocals tests/integration"
