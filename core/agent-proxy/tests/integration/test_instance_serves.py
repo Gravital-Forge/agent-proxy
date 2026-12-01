@@ -411,7 +411,7 @@ def test_the_self_check_reports_each_kind_through_both_entrances(
 
 
 def _echo_config(tree: _Tree, probe_plugin: str) -> dict[str, object]:
-    """Return a config whose one scope, pull, grants the probe's echo and nothing else."""
+    """Return a config whose one scope, pull, grants the probe's echo alone."""
     return {
         "agent_tree": str(tree.agent_tree),
         "overflow_dir": str(tree.agent_tree / ".agent-proxy-overflow"),
