@@ -387,6 +387,14 @@ def _cidr_entry_failure(field: str, entry: str) -> str | None:
         network = ipaddress.ip_network(entry, strict=False)
     except ValueError:
         return f"{field} must be an IPv4 or IPv6 network, got {entry!r}"
+    if (
+        isinstance(network, ipaddress.IPv6Network)
+        and network.network_address.scope_id is not None
+    ):
+        unzoned = ipaddress.IPv6Network(
+            (int(network.network_address), network.prefixlen)
+        )
+        return f"{field} must carry no IPv6 zone, as in {str(unzoned)!r}, got {entry!r}"
     if network.network_address != ipaddress.ip_interface(entry).ip:
         return (
             f"{field} must have no host bits set, as in {str(network)!r}, got {entry!r}"
