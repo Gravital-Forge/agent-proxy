@@ -2,7 +2,10 @@
 
 This guide takes the operator through one agent's instance: the requirements, why each part of the
 setup is needed, the config, provisioning, the first start, the self-check, changing the config,
-teardown, and upgrading to a new release. The architecture gives the isolation model under
+teardown, and upgrading to a new release. The provisioning script is the reference setup for one
+agent on one host, not the only layout the instance supports.
+[One instance for many developers](#one-instance-for-many-developers) gives what another layout must
+meet. The architecture gives the isolation model under
 [The isolation model](architecture.md#the-isolation-model), and the instance under
 [The instance](architecture.md#the-instance). The examples use the agent `agent-01`, whose service
 user is `agentproxy-agent-01`.
@@ -63,6 +66,10 @@ instance, or another agent could reach too far.
 
 [The isolation model](architecture.md#the-isolation-model) gives how each part works.
 
+This list is also the checklist for any layout that provisioning does not build, such as a shared
+tree on NFS or a network drive. Such a layout may build each part its own way, but it must close
+every way of reaching too far that the list names.
+
 ## The config
 
 Copy `examples/instance.yaml`, and edit the copy:
@@ -92,12 +99,12 @@ The reference gives every field and every rule a config must satisfy under
 Run the script from the checkout:
 
 ```sh
-sudo core/docker/provision-instance.sh [--release <version>] [--tree <path>] agent-01 <port> <config-file>
+sudo core/docker/provision-instance.sh [--release <version>] [--tree <path>] [--bind <address>] agent-01 <port> <config-file>
 ```
 
-`<port>` is the loopback port the instance serves on, and `<config-file>` is the config to install.
-The config may name stored credentials that are not in the store yet;
-[The first start](#the-first-start) stores them.
+`<port>` is the host port the instance serves on, published on the address that `--bind` names, or
+on `127.0.0.1` without it. `<config-file>` is the config to install. The config may name stored
+credentials that are not in the store yet; [The first start](#the-first-start) stores them.
 
 The options come before the positional arguments, in any order:
 
@@ -105,6 +112,10 @@ The options come before the positional arguments, in any order:
   `v<version>` and builds no image. `<version>` is `<major>.<minor>.<patch>`, with no `v`. The
   service user's daemon must be able to pull from `ghcr.io`.
 - `--tree <path>` names the agent's tree.
+- `--bind <address>` names the host address the instance is published on, `127.0.0.1` without it.
+  The address is an IPv4 or IPv6 address, never a hostname, and the script passes it to the start
+  script, which [The instance](architecture.md#the-instance) gives. Publish on an address other than
+  loopback only as [One instance for many developers](#one-instance-for-many-developers) gives.
 
 An unknown option, an option with no value, or a missing positional argument makes the script print
 its usage line and exit 2, before it runs any step.
@@ -127,11 +138,12 @@ These phrases stand for the way the script reaches the service user and the agen
   could reach a file outside it. Such steps run as the agent instead.
 
 1. `check_arguments` checks that the agent exists, that the service user's name is at most 32
-   characters, that the port is an integer from 1 to 65535, that a given `<version>` is
-   `<major>.<minor>.<patch>`, that the config file is a readable regular file, and that the agent's
-   tree is a directory. It reads the agent's home, the tree's realpath, and the agent's group as
-   `id -gn agent-01`. It stops when the tree's realpath does not lie strictly inside the realpath of
-   the home; [The tree inside the home](architecture.md#the-tree-inside-the-home) gives why.
+   characters, that the port is an integer from 1 to 65535, that the bind address passes the start
+   script's check, that a given `<version>` is `<major>.<minor>.<patch>`, that the config file is a
+   readable regular file, and that the agent's tree is a directory. It reads the agent's home, the
+   tree's realpath, and the agent's group as `id -gn agent-01`. It stops when the tree's realpath
+   does not lie strictly inside the realpath of the home;
+   [The tree inside the home](architecture.md#the-tree-inside-the-home) gives why.
 2. `create_service_user` creates the service user with
    `useradd --create-home --shell /usr/sbin/nologin agentproxy-agent-01`. The service user then
    needs a line in both `/etc/subuid` and `/etc/subgid`. When either line is missing, the step stops
@@ -221,10 +233,14 @@ These phrases stand for the way the script reaches the service user and the agen
     daemon, with `DOCKER_HOST` set as above:
 
     ```sh
-    core/docker/start-instance.sh agent-proxy:1 agent-proxy <port> /etc/agent-proxy/agent-01 <service home>/state <tree>
+    core/docker/start-instance.sh --bind <address> agent-proxy:1 agent-proxy <port> /etc/agent-proxy/agent-01 <service home>/state <tree>
     ```
 
-    To put a changed port or a new image in force, remove the container first with
+    `<address>` is the address `--bind` named, or `127.0.0.1`. The step prints
+    `instance agent-proxy runs on <address>:<port>`, with an IPv6 address in brackets.
+
+    The bind address is fixed when the container is created. To put a changed port, a changed bind
+    address, or a new image in force, remove the container first with
     `docker rm --force agent-proxy`; [The instance](architecture.md#the-instance) gives why.
     Removing the container ends any call that runs at that moment, so do it when no call runs. Such
     a call's cage stays behind until the next start removes it, as
@@ -291,6 +307,54 @@ install -o root -g root -m 0644 <config-file> /etc/agent-proxy/agent-01/config.y
 
 Then run `docker exec agent-proxy agent-proxy reload`. The `reload` verb under
 [Verbs](reference.md#verbs) gives what it prints when it accepts or refuses the config.
+
+## One instance for many developers
+
+One instance can serve many developers, each with an MCP client on a machine of their own. The
+scripts do not build this layout. Provisioning sets up one agent's tree for one user, so treat it as
+an example, and use [Why each part is needed](#why-each-part-is-needed) as the checklist the layout
+must meet.
+
+### Scopes and tokens
+
+Give each developer a scope of their own, whose roots lie in that developer's own area inside
+`agent_tree`. Mint each developer's token for that scope, under a name that says whose it is, so the
+audit log names the developer on each line. A token reaches what its scope's roots reach, so a scope
+whose roots cover another developer's area gives that area away.
+
+### File access
+
+Provisioning's ACLs give one user the tree; they do not split it between developers. Build a scheme
+of your own, with groups, ACLs, or the network filesystem's own controls, that achieves these rules:
+
+- The service user reads and writes every root.
+- Each developer reads and writes what cages create in that developer's own area.
+- No developer reaches another developer's area, unless a scope grants it.
+
+The config has one `overflow_dir`, and every developer's calls write their overflow files there, as
+[Output past the cap](reference.md#output-past-the-cap) gives. So the scheme also decides who reads
+that directory: a developer who can read it can read another developer's output past the cap.
+
+### Reaching the instance
+
+The instance serves plain HTTP, and each MCP client sends its token in the `Authorization` header.
+So put the instance behind a TLS front, which must:
+
+- terminate TLS with a certificate that the MCP clients trust;
+- forward to the instance's bind address on a private interface, so that the front is the only path
+  in;
+- pass the `Authorization` header unchanged;
+- not buffer responses, because the Streamable HTTP transport streams them.
+
+An encrypted network, such as a tailnet, serves in place of a front: provision with `--bind` set to
+the host's address on that network. Never bind `0.0.0.0` or `::` without a front or such a network,
+because the instance then serves every network the host reaches, and each token crosses it in clear.
+
+The bind address is fixed when the container is created, so changing it means removing the container
+first, as step 15 of [Provisioning](#provisioning) gives.
+
+[Known limits](architecture.md#known-limits) gives what a shared instance lets one developer's calls
+do to the others.
 
 ## Teardown
 
@@ -368,9 +432,10 @@ credentials, and the audit log stay.
    cage stays behind until the new container's start removes it, as
    [Known limits](architecture.md#known-limits) gives. The state directory is a host path, so
    removing the container leaves it in place.
-4. Provision again with `--release <new version>`, the same `--tree`, the same port, and the updated
-   config. Provisioning pulls the new instance image, tags it `agent-proxy:1`, installs the config,
-   and starts a new container, which pulls its verifier and the new plugin images.
+4. Provision again with `--release <new version>`, the same `--tree`, the same `--bind`, the same
+   port, and the updated config. Provisioning pulls the new instance image, tags it `agent-proxy:1`,
+   installs the config, and starts a new container, which pulls its verifier and the new plugin
+   images.
 5. Run the self-check, as [The self-check](#the-self-check) gives.
 
 An instance built from the checkout upgrades the same way, with no `--release`: provisioning builds
