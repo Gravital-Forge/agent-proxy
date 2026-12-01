@@ -327,3 +327,62 @@ README.
 
     The check passes when each result is as given. Afterwards, remove `<clone dir>`, as the agent,
     with `rm -rf <clone dir>`.
+
+16. **A Neon branch with a real key.** This check shows that the neon plugin makes a branch on the
+    real service, writes a URI that opens the branch and not its parent into a file only the agent
+    reads, and deletes the branch and the file. It confirms the three Neon facts that the plugin's
+    tests cannot show, which [the neon plugin's README](../plugins/neon/README.md) cites. Take a
+    Neon project whose organization has not joined Neon's Early Access Program, its ID
+    `<project id>`, and an API key scoped to that project. In the project, take a parent branch, its
+    ID `<parent id>` and its name `<parent name>`, the host of its read-write endpoint
+    `<parent host>`, and a role `<role>` and a database `<database>` on it.
+
+    Store the key as the credential `neon-api-key`, as
+    [The first start](deployment.md#the-first-start) stores each credential. As the agent, make an
+    empty directory below the tree and outside every repository, `<env dir>` below. In the config,
+    pin the neon plugin's image, and give `neon.branch_create` and `neon.branch_delete` grants
+    shaped like those in the plugin's [A grant](../plugins/neon/README.md#a-grant). Each grant's
+    `roots` name `<env dir>` with mode `rw`, and its `env` gives `<project id>`, `<parent id>`, the
+    prefix `run`, the TTL `120`, `<role>`, and `<database>`. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
+
+    1. Through the agent's MCP client, call `neon_branch_create` with no input. The result's
+       `exit_code` is 0. Its `branch` holds a `name` that begins `run-`, an `id`, an `expires_at`
+       two hours after the call, and an `env_file` that is `<env dir>/<name>.env`. Below, these are
+       `<name>`, `<id>`, `<expires at>`, and `<env file>`. This confirms that a project-scoped key
+       may create a branch, reset a role's password on it, and read its connection URI.
+    2. As the agent, run `stat -c '%a' <env file>`. It prints `640`. Run `getfacl -p <env file>`.
+       Its `user:agent-01` line ends `#effective:r--`, and its `other` line is `other::---`. Run
+       `( . <env file>; psql "$DATABASE_URL" -c 'select 1' )`. It prints one row that holds `1`.
+    3. In the Neon Console, open the branch `<name>`. It shows that Neon deletes it at
+       `<expires at>`. This confirms that Neon takes `expires_at` outside its Early Access Program.
+    4. As the agent, connect to the parent's endpoint with the URI's password, percent-decoded:
+
+       ```sh
+       ( . <env file>; PGPASSWORD="$(printf '%s' "$DATABASE_URL" | python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(urllib.parse.urlsplit(sys.stdin.read()).password))')" psql "host=<parent host> user=<role> dbname=<database> sslmode=require" -c 'select 1' )
+       ```
+
+       It fails, and its message holds `password authentication failed for user "<role>"`. This
+       shows that the reset changed the role's password on the new branch alone.
+    5. Call `neon_branch_delete` with `name` set to `<name>`. The result's `exit_code` is 0, and its
+       `deleted` is `true`. `<env file>` no longer exists. Wait until the Neon Console no longer
+       shows the branch. This confirms that a project-scoped key may delete a branch.
+    6. Read the key into the shell without echo, with `read -rs NEON_API_KEY`. Send a `DELETE` for
+       the deleted branch:
+
+       ```sh
+       printf 'Authorization: Bearer %s\n' "$NEON_API_KEY" | curl -sS -o /dev/null -w '%{http_code}\n' -H @- -X DELETE https://console.neon.tech/api/v2/projects/<project id>/branches/<id>
+       ```
+
+       It prints `404`. This confirms that Neon answers 404 to a `DELETE` of a branch already gone,
+       which `branch_delete` takes as already gone. Clear the key with `unset NEON_API_KEY`.
+    7. Call `neon_branch_delete` with `name` set to `<name>` again. The result's `exit_code` is 0,
+       and its `deleted` is `false`.
+    8. Call `neon_branch_delete` with `name` set to `<parent name>`. The result's `exit_code` is 2,
+       and its `stderr` holds
+       `neon plugin refused: '<parent name>' is not a branch name under prefix 'run'`. The Neon
+       Console still shows the parent branch.
+
+    The check passes when each result is as given. A branch that a failed step leaves behind is
+    deleted by Neon at its `expires_at`. Afterwards, remove `<env dir>`, as the agent, with
+    `rm -r <env dir>`.
