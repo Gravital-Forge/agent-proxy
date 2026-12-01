@@ -2,6 +2,23 @@
 
 This file holds one entry per release, newest first.
 
+## 0.3.0
+
+- CIDR egress: a grant or a provided credential's entry may name `cidrs` beside `domains`, so its
+  cage reaches literal IP addresses through its egress proxy, plain HTTP included. Only the exact
+  entry `169.254.169.254/32` opens the cloud metadata address, as
+  [A scope's grants](docs/reference.md#a-scopes-grants) gives. `HTTP_PROXY` is now a reserved
+  environment name, so a config that sets it in an `env` or names an env credential after it no
+  longer loads.
+- `--bind` on the start and provisioning scripts publishes an instance on an address other than
+  loopback. [One instance for many developers](docs/deployment.md#one-instance-for-many-developers)
+  gives the layout for an instance that several developers share.
+- The [github-app](plugins/github-app/README.md) plugin can sign its JWT through Azure Key Vault
+  with a managed identity, as
+  [Signing through Azure Key Vault](plugins/github-app/README.md#signing-through-azure-key-vault)
+  gives, and can narrow the installation token to named repositories and permissions, as
+  [Narrowing the token](plugins/github-app/README.md#narrowing-the-token) gives.
+
 ## 0.2.0
 
 - The [neon](plugins/neon/README.md) plugin. Each call of `branch_create` makes one short-lived Neon
