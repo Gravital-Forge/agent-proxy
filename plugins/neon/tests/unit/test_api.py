@@ -465,11 +465,27 @@ def test_safe_path_segment_returns_a_safe_value(value: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "value", ["", "a/b", "..", "a?b", "a#b", "a b", "a%2f", "a\n", "br-é", None, 5]
+    "value",
+    [
+        "",
+        "a/b",
+        "..",
+        "a?b",
+        "a#b",
+        "a b",
+        "a%2f",
+        "a\n",
+        "br-é",
+        None,
+        5,
+        f"{PASSWORD}/",
+    ],
 )
-def test_safe_path_segment_refuses_anything_else(value: object) -> None:
-    """Anything that could change a URL's path or query fails, naming the value."""
+def test_safe_path_segment_refuses_anything_else_unquoted(value: object) -> None:
+    """Anything that could change a URL's path fails, quoting nothing of the answer."""
     with pytest.raises(ApiError) as raised:
         api.safe_path_segment(value)
 
-    assert str(raised.value) == f"{value!r} is not safe in a URL path"
+    assert (
+        str(raised.value) == "a Neon answer holds an id that is not safe in a URL path"
+    )

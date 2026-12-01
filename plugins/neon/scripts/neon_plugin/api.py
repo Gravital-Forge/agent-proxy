@@ -78,12 +78,15 @@ def request(
 def safe_path_segment(value: object) -> str:
     """Return value when it is safe to place in a URL path as one segment.
 
+    The reason quotes nothing of value: it comes from a 2xx answer, which can
+    hold a password.
+
     Raises:
         ApiError: value is not a string of letters, digits, '_', and '-'.
     """
     if isinstance(value, str) and SAFE_PATH_SEGMENT.fullmatch(value):
         return value
-    raise ApiError(f"{value!r} is not safe in a URL path")
+    raise ApiError("a Neon answer holds an id that is not safe in a URL path")
 
 
 def _prepare(
