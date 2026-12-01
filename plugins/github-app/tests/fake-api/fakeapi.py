@@ -14,7 +14,8 @@ On apxtest.vault.azure.net it answers POST /keys/<name>/<version>/sign. With
 that access token as its bearer, it signs the base64url SHA-256 digest the
 request holds with the private key the VAULT_PRIVATE_KEY variable holds, and
 answers 200 with the base64url signature. With any other bearer it answers
-401, and with no VAULT_PRIVATE_KEY, 404, each with Key Vault's error shape.
+401, with no VAULT_PRIVATE_KEY 404, and to a body that is not an RS256 sign
+request 400, each with Key Vault's error shape.
 
 On any other host it answers POST /app/installations/<id>/access_tokens.
 When the request's bearer JWT is an RS256 signature by the key whose public
