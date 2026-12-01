@@ -2,6 +2,13 @@
 
 This file holds one entry per release, newest first.
 
+## 0.2.0
+
+- The [neon](plugins/neon/README.md) plugin. Each call of `branch_create` makes one short-lived Neon
+  database branch from the parent the grant names, and writes the branch's connection URI to a file
+  in the grant's root. No result holds the URI. `branch_delete` removes the branch, and Neon deletes
+  a branch whose delete never came when its expiry passes.
+
 ## 0.1.0
 
 - A per-agent instance: an MCP server that runs each tool call in a cage built from the call's
