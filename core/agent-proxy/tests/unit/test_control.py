@@ -6,7 +6,7 @@ import socket
 import stat
 import tempfile
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import MappingProxyType
 from unittest import mock
@@ -15,6 +15,7 @@ import docker.errors
 import pytest
 import requests
 import yaml
+from egress_fakes import RecordingEgress
 
 from agent_proxy.config import ConfigError, load_config
 from agent_proxy.credentials import CredentialStore
@@ -63,25 +64,6 @@ CONFIG = {
     "plugins": {},
     "scopes": {"ci": {"grants": {}}},
 }
-
-
-class RecordingEgress:
-    """Records each ensure and prune call with the lists it was given."""
-
-    def __init__(self, ensure_error: ProxyError | None = None) -> None:
-        """Start with no calls; ensure raises ensure_error after recording, if set."""
-        self.calls: list[tuple[str, set[tuple[str, ...]]]] = []
-        self._ensure_error = ensure_error
-
-    def ensure(self, lists: Iterable[Collection[str]]) -> None:
-        """Record the lists, then raise ensure_error if one was given."""
-        self.calls.append(("ensure", {tuple(domains) for domains in lists}))
-        if self._ensure_error is not None:
-            raise self._ensure_error
-
-    def prune(self, lists: Iterable[Collection[str]]) -> None:
-        """Record the lists."""
-        self.calls.append(("prune", {tuple(domains) for domains in lists}))
 
 
 class RecordingCheck:

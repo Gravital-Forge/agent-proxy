@@ -8,7 +8,7 @@ import stat
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -18,6 +18,7 @@ import docker.errors
 import pytest
 import uvicorn
 import yaml
+from egress_fakes import RecordingEgress
 
 from agent_proxy.audit import AuditRecord, AuditWriter
 from agent_proxy.auth import TokenStore
@@ -131,22 +132,6 @@ def _docker_describing(
     container.logs.return_value = stdout
     monkeypatch.setattr("agent_proxy.cli.docker.from_env", lambda: client)
     return client
-
-
-class RecordingEgress:
-    """Records each ensure and prune call with the lists it was given."""
-
-    def __init__(self) -> None:
-        """Start with no calls."""
-        self.calls: list[tuple[str, set[tuple[str, ...]]]] = []
-
-    def ensure(self, lists: Iterable[Collection[str]]) -> None:
-        """Record the lists."""
-        self.calls.append(("ensure", {tuple(domains) for domains in lists}))
-
-    def prune(self, lists: Iterable[Collection[str]]) -> None:
-        """Record the lists."""
-        self.calls.append(("prune", {tuple(domains) for domains in lists}))
 
 
 @pytest.fixture
