@@ -4,7 +4,7 @@ import urllib.error
 import pytest
 from fake_transport import EXPIRES_AT, ISSUED, TOKEN, FakeTransport
 from github_app_plugin import api
-from github_app_plugin.api import InstallationToken
+from github_app_plugin.api import InstallationToken, Narrowing
 from github_app_plugin.errors import ProviderError
 
 JWT = "header.claims.signature"
@@ -15,7 +15,7 @@ PATH = "/app/installations/42/access_tokens"
 
 def _failure(transport: FakeTransport) -> str:
     with pytest.raises(ProviderError) as raised:
-        api.request_token(INSTALLATION_ID, JWT)
+        api.request_token(INSTALLATION_ID, JWT, Narrowing())
     return str(raised.value)
 
 
@@ -26,7 +26,7 @@ def test_the_api_host_is_a_constant() -> None:
 
 def test_a_201_gives_the_token_and_its_expiry(transport: FakeTransport) -> None:
     """GitHub's 201 answer gives its token and its expires_at."""
-    assert api.request_token(INSTALLATION_ID, JWT) == InstallationToken(
+    assert api.request_token(INSTALLATION_ID, JWT, Narrowing()) == InstallationToken(
         value=TOKEN, expires_at=EXPIRES_AT
     )
 
@@ -35,7 +35,7 @@ def test_the_request_is_one_post_with_the_app_headers(
     transport: FakeTransport,
 ) -> None:
     """One POST to the installation's access_tokens URL carries the JWT."""
-    api.request_token(INSTALLATION_ID, JWT)
+    api.request_token(INSTALLATION_ID, JWT, Narrowing())
 
     [request] = transport.seen
     assert (request.get_method(), request.full_url, request.timeout) == (
@@ -49,6 +49,39 @@ def test_the_request_is_one_post_with_the_app_headers(
         "X-github-api-version": "2022-11-28",
         "User-agent": "agent-proxy-github-app-plugin",
     }
+    assert request.data == b""
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "body"),
+    [
+        (Narrowing(repositories=("one", "two")), {"repositories": ["one", "two"]}),
+        (
+            Narrowing(permissions=(("contents", "read"), ("issues", "write"))),
+            {"permissions": {"contents": "read", "issues": "write"}},
+        ),
+        (
+            Narrowing(repositories=("one",), permissions=(("contents", "read"),)),
+            {"repositories": ["one"], "permissions": {"contents": "read"}},
+        ),
+    ],
+)
+def test_a_narrowing_becomes_the_json_body(
+    transport: FakeTransport, narrowing: Narrowing, body: dict[str, object]
+) -> None:
+    """Each set narrowing member reaches the body; an unset one is absent."""
+    api.request_token(INSTALLATION_ID, JWT, narrowing)
+
+    [request] = transport.seen
+    assert request.data is not None
+    assert json.loads(request.data) == body
+    assert request.headers == {
+        "Authorization": f"Bearer {JWT}",
+        "Accept": "application/vnd.github+json",
+        "X-github-api-version": "2022-11-28",
+        "User-agent": "agent-proxy-github-app-plugin",
+        "Content-type": "application/json",
+    }
 
 
 def test_the_opener_keeps_the_proxy_handler(
@@ -57,7 +90,7 @@ def test_the_opener_keeps_the_proxy_handler(
     """The request goes through HTTPS_PROXY, as the cage's egress proxy needs."""
     monkeypatch.setenv("HTTPS_PROXY", "http://egress.invalid:3128")
 
-    api.request_token(INSTALLATION_ID, JWT)
+    api.request_token(INSTALLATION_ID, JWT, Narrowing())
 
     [request] = transport.seen
     assert request.host == "egress.invalid:3128"

@@ -32,6 +32,14 @@ class InstallationToken:
     expires_at: str
 
 
+@dataclass(frozen=True)
+class Narrowing:
+    """The members that narrow an installation token; None leaves one out."""
+
+    repositories: tuple[str, ...] | None = None
+    permissions: tuple[tuple[str, str], ...] | None = None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect handler that follows nothing, so a 3xx raises HTTPError."""
 
@@ -47,11 +55,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         """Decline every redirect."""
 
 
-def request_token(installation_id: str, jwt: str) -> InstallationToken:
+def request_token(
+    installation_id: str, jwt: str, narrowing: Narrowing
+) -> InstallationToken:
     """Return the token GitHub issues for the installation, asked with the App's JWT.
 
     The request follows no redirect, so the JWT goes to the API host and
-    nowhere else.
+    nowhere else. The body is empty unless narrowing sets a member.
 
     Raises:
         ProviderError: the answer is not a 201 holding a token and its
@@ -59,16 +69,17 @@ def request_token(installation_id: str, jwt: str) -> InstallationToken:
             or a token.
     """
     path = f"/app/installations/{installation_id}/access_tokens"
+    headers = {
+        "Authorization": f"Bearer {jwt}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": API_VERSION,
+        "User-Agent": USER_AGENT,
+    }
+    body = _narrowing_body(narrowing)
+    if body:
+        headers["Content-Type"] = "application/json"
     request = urllib.request.Request(  # noqa: S310 - the URL is built from the API_URL constant
-        f"{API_URL}{path}",
-        data=b"",
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {jwt}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": API_VERSION,
-            "User-Agent": USER_AGENT,
-        },
+        f"{API_URL}{path}", data=body, method="POST", headers=headers
     )
     try:
         status, body = _answer(request)
@@ -77,6 +88,18 @@ def request_token(installation_id: str, jwt: str) -> InstallationToken:
     if status != ISSUED_STATUS:
         raise ProviderError(f"POST {path} answered {status}{_reason(body)}")
     return _issued_token(path, body)
+
+
+def _narrowing_body(narrowing: Narrowing) -> bytes:
+    """Return the JSON body for narrowing, or an empty body when it sets nothing."""
+    members: dict[str, object] = {}
+    if narrowing.repositories is not None:
+        members["repositories"] = list(narrowing.repositories)
+    if narrowing.permissions is not None:
+        members["permissions"] = dict(narrowing.permissions)
+    if not members:
+        return b""
+    return json.dumps(members, separators=(",", ":")).encode()
 
 
 def _answer(request: urllib.request.Request) -> tuple[int, bytes]:
