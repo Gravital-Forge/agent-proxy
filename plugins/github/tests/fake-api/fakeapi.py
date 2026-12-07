@@ -222,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:
-        """Answer a GET by its path before any query."""
+        """Answer a GET by its path; the tag pages also read the query's page."""
         path, _, query = self.path.partition("?")
         log_event({"request": f"GET {path}", "variables": None})
         if path == TAG_PAGES_PATH:
@@ -239,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, NOT_FOUND)
 
     def do_POST(self) -> None:
-        """Answer uploads, gh's GraphQL requests, and any other POST with 404."""
+        """Answer uploads, GraphQL, and ref creation; any other POST gets 404."""
         body = self._read_body()
         path, _, query = self.path.partition("?")
         variables = json.loads(body).get("variables") if path == GRAPHQL_PATH else None
