@@ -24,6 +24,7 @@ LOG_URL_TIMEOUT_SECONDS = 30
 REASON_BODY_CHARACTERS = 200
 FAILED_JOB_ID = re.compile(r"/actions/runs/\d+/job/(\d+)")
 PULL_REQUEST_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+)")
+TAG_NAMES_JQ = '.[].ref | ltrimstr("refs/tags/")'
 
 
 class RefusalError(Exception):
@@ -96,6 +97,17 @@ class CloseInput(TypedDict):
 class JobLogInput(TypedDict):
     repo: str
     job_id: float
+
+
+class TagListInput(TypedDict):
+    repo: str
+    prefix: str
+
+
+class TagCreateInput(TypedDict):
+    repo: str
+    tag: str
+    sha: str
 
 
 def run_gh(args: Sequence[str]) -> ScriptResult:
@@ -410,6 +422,33 @@ def _answer_reason(path: str, status: int, body: bytes) -> str:
     return f"GET {path} answered {status}: {text}"
 
 
+def tag_list(arguments: TagListInput) -> ScriptResult:
+    """Print the name of each tag that starts with prefix, one per line.
+
+    gh follows every page of GitHub's matching refs. An empty prefix matches
+    every tag.
+    """
+    path = f"repos/{arguments['repo']}/git/matching-refs/tags/{arguments['prefix']}"
+    return run_gh(["api", "--paginate", "--jq", TAG_NAMES_JQ, path])
+
+
+def tag_create(arguments: TagCreateInput) -> ScriptResult:
+    """Create the lightweight tag at the commit sha, or fail if the tag exists."""
+    path = f"repos/{arguments['repo']}/git/refs"
+    return run_gh(
+        [
+            "api",
+            "-X",
+            "POST",
+            path,
+            "-f",
+            f"ref=refs/tags/{arguments['tag']}",
+            "-f",
+            f"sha={arguments['sha']}",
+        ]
+    )
+
+
 def pr_close(arguments: CloseInput) -> ScriptResult:
     """Close a pull request, with comment when it is not empty.
 
@@ -435,6 +474,8 @@ ACTIONS: Mapping[str, Callable[..., ScriptResult]] = {
     "pr_checks": pr_checks,
     "pr_close": pr_close,
     "job_log_url": job_log_url,
+    "tag_list": tag_list,
+    "tag_create": tag_create,
 }
 
 

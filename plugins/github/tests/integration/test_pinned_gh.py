@@ -14,6 +14,7 @@ FAILED_STEP_LOG = (
     "build\ttest\t2026-01-01T00:00:00.0000000Z FAILED: expected 1, got 2\n"
 )
 LISTED = {"GITHUB_REPOS": "o/n"}
+NEW_TAG_SHA = "0123456789abcdef0123456789abcdef01234567"
 ASSET_URL = "https://github.com/user-attachments/assets/fake-"
 MEDIA_FILES = ("demo.png", "second.png", "demo.mp4", "upload-fails.png")
 PROOF_BODY = """## Proof
@@ -269,6 +270,83 @@ def test_job_log_url_names_the_404_for_a_job_the_api_does_not_know(
         "stderr": "GET /repos/o/n/actions/jobs/2/logs answered 404: "
         '{"message": "Not Found"}\n',
     }
+
+
+@pytest.fixture
+def run_tag_action(
+    run_action: RunAction,
+    plugin_image: str,
+    fake_api_network: str,
+    fake_api_ca: Path,
+) -> Callable[[str, Mapping[str, object]], Mapping[str, object]]:
+    """A runner of a tag action on o/n through the pinned gh against the fake.
+
+    It takes the action's name and input, and returns the action's result.
+    """
+    network = CageNetwork(
+        name=fake_api_network, environment={"SSL_CERT_FILE": str(fake_api_ca)}
+    )
+
+    def run(name: str, arguments: Mapping[str, object]) -> Mapping[str, object]:
+        outcome = run_action(
+            name,
+            {"repo": "o/n", **arguments},
+            image=plugin_image,
+            roots=[Root(path=str(fake_api_ca.parent), mode="ro")],
+            network=network,
+            env=LISTED,
+        )
+        return outcome.content
+
+    return run
+
+
+def test_tag_list_follows_the_fakes_next_page_and_prints_bare_names(
+    run_tag_action: Callable[[str, Mapping[str, object]], Mapping[str, object]],
+) -> None:
+    """The pinned gh's api --paginate follows the Link header; --jq strips the ref.
+
+    The fake answers page 1 with two refs and a Link to page 2, which holds a
+    third.
+    """
+    result = run_tag_action("tag_list", {"prefix": "v"})
+
+    assert result == {
+        "exit_code": 0,
+        "stdout": "v0.1.0\nv0.2.0\nv0.3.0\n",
+        "stderr": "",
+    }
+
+
+def test_tag_list_of_a_prefix_nothing_matches_returns_nothing(
+    run_tag_action: Callable[[str, Mapping[str, object]], Mapping[str, object]],
+) -> None:
+    """The pinned gh prints nothing for the fake's empty list, and exits 0."""
+    result = run_tag_action("tag_list", {"prefix": "zz"})
+
+    assert result == {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+def test_tag_create_posts_the_ref_and_the_sha_as_a_json_body(
+    run_tag_action: Callable[[str, Mapping[str, object]], Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+) -> None:
+    """The pinned gh's api -X POST sends one request with the -f fields as JSON."""
+    result = run_tag_action("tag_create", {"tag": "v0.6.1", "sha": NEW_TAG_SHA})
+
+    created = [entry["ref_create"] for entry in fake_api_log() if "ref_create" in entry]
+    assert result["exit_code"] == 0
+    assert created == [{"ref": "refs/tags/v0.6.1", "sha": NEW_TAG_SHA}]
+
+
+def test_tag_create_of_an_existing_tag_returns_the_fakes_422(
+    run_tag_action: Callable[[str, Mapping[str, object]], Mapping[str, object]],
+) -> None:
+    """The pinned gh exits 1 on the fake's 422, and names the status on stderr."""
+    result = run_tag_action("tag_create", {"tag": "v0.1.0", "sha": NEW_TAG_SHA})
+
+    assert result["exit_code"] == 1
+    assert "HTTP 422" in str(result["stderr"])
 
 
 @pytest.mark.parametrize(

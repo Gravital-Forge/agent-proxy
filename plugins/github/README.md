@@ -1,8 +1,8 @@
 # The github plugin
 
 The github plugin runs gh, the GitHub CLI, in a cage. It offers actions on pull requests, workflow
-runs, and job logs. The core's architecture defines the cage, the action, the grant, and the other
-terms this README uses, under [Concepts](../../docs/architecture.md#concepts).
+runs, job logs, and tags. The core's architecture defines the cage, the action, the grant, and the
+other terms this README uses, under [Concepts](../../docs/architecture.md#concepts).
 [Writing a plugin](../../docs/writing-a-plugin.md) gives the plugin model this follows.
 
 ## The actions
@@ -20,6 +20,8 @@ as for `pr_list`, `run_view`, and `run_list`. [The repository list](#the-reposit
 - It runs more than one gh command, as `pr_fetch` does.
 - It reads a job's log URL from GitHub's API itself, as `pr_checks` and `job_log_url` do.
   [Job log URLs](#job-log-urls) gives why gh cannot.
+- It builds a `gh api` path from its input, as `pr_fetch`, `pr_reply`, `tag_list`, and `tag_create`
+  do, where `gh-cage` needs a `--repo` flag.
 - It applies a default that a command action cannot state, as `pr_view` does with its field list.
 - It takes free text, such as a title, a body, or a comment, that may begin with `-`. The core
   refuses such a value for a command action, as
@@ -37,10 +39,10 @@ that begins with `-`.
 ### The `repo` input
 
 Every action takes a required `repo`, the GitHub repository as `owner/name`, and passes it to gh as
-`--repo`. gh needs no checkout for that. So a grant of the plugin has `roots: []`, because a cage
-with no roots reaches less than one that mounts the agent's tree. The one exception is a grant of
-`pr_create` or `pr_edit` that allows `attach`: it mounts a root that holds the files to upload, as
-[the grant for attachments](#the-grant) gives.
+`--repo`, or builds a `gh api` path from it. gh needs no checkout for that. So a grant of the plugin
+has `roots: []`, because a cage with no roots reaches less than one that mounts the agent's tree.
+The one exception is a grant of `pr_create` or `pr_edit` that allows `attach`: it mounts a root that
+holds the files to upload, as [the grant for attachments](#the-grant) gives.
 
 The input schema takes an owner of letters, digits, and `-` that begins with a letter or a digit,
 then one slash, then a name of letters, digits, `_`, `.`, and `-` that is not only dots. A script
@@ -107,7 +109,8 @@ them. The script exits 0 whenever it runs to its end, and gh's exit code goes in
 `job_log_url` runs no gh, so its exit code is its own, as given below. Each action returns gh's
 stdout as gh prints it, except for `pr_fetch`, `pr_checks`, and `job_log_url`, and for `pr_create`
 and `pr_edit` with `attach`, where the script replaces each private path, as
-[Attachments](#attachments) gives.
+[Attachments](#attachments) gives. `tag_list` and `tag_create` return gh's result unchanged, and
+[Tags](#tags) gives what each prints.
 
 `pr_create` and `pr_edit` add two members when the last non-empty line of gh's stdout is a pull
 request's URL, `https://github.com/<owner>/<name>/pull/<number>`: `pr_url`, that URL, and
@@ -151,6 +154,35 @@ whose redirect handler follows nothing, and reads `Location` from the answer. It
 a bearer token. urllib reaches the API through the proxy that `HTTPS_PROXY` names, which is the
 cage's egress proxy, and its default TLS context reads `SSL_CERT_FILE`.
 
+### Tags
+
+`tag_list` and `tag_create` each run one `gh api` call, and the result is gh's result, unchanged.
+Each takes `repo`, as [The `repo` input](#the-repo-input) gives, and checks it against
+`GITHUB_REPOS`, as every action does. Their other inputs are required, and each must match a
+pattern. Each action refuses any other member. The patterns keep each value inside its place in the
+API path, and keep every ref that the plugin lists or creates inside `refs/tags/`.
+
+- `tag_list` takes `prefix`. It matches `[A-Za-z0-9._/+-]*`, so it may be empty, and it holds
+  neither `..` nor a newline. An empty `prefix` lists every tag.
+- `tag_create` takes `tag` and `sha`. `tag` begins with a letter or a digit, then holds only
+  `[A-Za-z0-9._/+-]`, and holds neither `..` nor a newline. `sha` is 40 lowercase hexadecimal
+  characters, a full object name, with no newline after it.
+
+`tag_list` runs `gh api --paginate` on `repos/<repo>/git/matching-refs/tags/<prefix>`, and gh's
+`--jq` strips `refs/tags/` from each ref. gh follows every page. `stdout` holds one tag name per
+line, each line ending in a newline, in the order GitHub gives, which is not version order. When no
+tag matches, `exit_code` is 0 and `stdout` and `stderr` are empty.
+
+`tag_create` runs `gh api -X POST repos/<repo>/git/refs` with `ref=refs/tags/<tag>` and `sha=<sha>`.
+It creates a lightweight tag: a ref that points at `sha`. It never makes an annotated tag, and it
+never moves, forces, or deletes a ref. On success, `exit_code` is 0 and `stdout` is GitHub's JSON
+for the new ref. A tag that exists already gives GitHub's 422 as `exit_code` 1, with `HTTP 422` in
+`stderr`.
+
+`tag_create` needs a token with Contents write on the repository. A tag ruleset on the repository
+refuses the call unless the token's actor may bypass that ruleset, and gh's error comes back as the
+result.
+
 ### Refusals
 
 The plugin refuses a call with exit code 2 and a stderr that begins `github plugin refused: `, then
@@ -174,6 +206,8 @@ calls fail it:
 - `repo` is not in the form [The `repo` input](#the-repo-input) gives.
 - `pr_view`'s `pr` is in a form that [The `pr` input](#the-pr-input) refuses, or a number is below
   1.
+- `tag_list`'s `prefix`, or `tag_create`'s `tag` or `sha`, is outside the pattern that [Tags](#tags)
+  gives, or is missing.
 - `pr_edit` has none of `title`, `body`, `base`, and `attach`.
 - `pr_create` has an empty `base`, `head`, or `title`, or `pr_list` has an empty `head`.
 - `attach` is not in the form [The `attach` input](#the-attach-input) gives: it is empty or holds
@@ -418,6 +452,8 @@ scopes:
 ```
 
 Every grant sets `GITHUB_REPOS` in its `env`, as [The repository list](#the-repository-list) gives.
+A grant of `tag_list` or `tag_create` takes `roots: []` and `domains: [api.github.com]`, like
+`pr_checks`'s above.
 
 The `pr_create` grant allows `attach`: its root holds the files to upload, and it names
 `uploads.github.com`. [The grant for attachments](#the-grant) gives what each member is for.
@@ -454,26 +490,32 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
   internal network under both names, with a certificate for both. It answers a known job's log
   request with a redirect to a host the network cannot resolve, so a client that follows the
   redirect fails. It also answers gh's pull-request lookup, project-items query, and update, and
-  each upload, which it refuses for a file named `upload-fails.png`. It logs each request, with its
-  method, its path, and a GraphQL request's variables, and each upload, each upload's bytes, and
-  each update's body, as JSON lines, which a test reads back. It holds its answer to a lookup of
-  pull request 2 until the test releases it. `test_actions.py` runs every action in an image whose
-  gh is the stub, in place of the real one, built from `tests/stub/Dockerfile`. Its `pr_checks` test
-  joins the fake's network and gets the fake's log URLs. `test_actions.py` also shows `attach`
-  refused in a real cage, with the setting `off` and with a path outside the roots.
-  `test_pinned_gh.py` runs the plugin image against the fake, and checks claims this plugin rests
-  on. `pr_create` with `head` and no checkout gets past the steps that need the current branch and
-  git, and fails at the fake's answer to its next request. `run_view` with `log_failed` writes its
-  log cache under the image's `XDG_CACHE_HOME` while the root filesystem is read-only. `job_log_url`
-  returns the fake's `Location` without following it, and the fake's 404 for a job the fake does not
-  know. `pr_view` with a `pr` that the schema takes, such as a URL with no scheme or a scheme after
-  a leading space, names no repository but the `--repo` one in any request. `pr_edit` gets past gh's
-  pull-request lookup, which does not ask for the classic-Projects field GitHub refuses, and applies
-  the edit. `pr_edit` with `attach` uploads each file to `uploads.github.com` with the token, and
-  rewrites the body's references in place, and a body that nests images in a numbered list inside a
-  `<details>` block keeps its structure and indents. When an upload fails, gh uploads no later file,
-  still applies the edit, and the result holds `pr_url` and `pr_number`. A file swapped for a
-  symlink to `/proc/self/environ` during gh's lookup still uploads the bytes the script checked.
+  each upload, which it refuses for a file named `upload-fails.png`. It answers the matching refs of
+  the prefix `v` in two pages, linked by a `Link` header, and the prefix `zz` with an empty list. It
+  answers a ref creation with the new ref, or with a 422 for a tag that exists. It logs each
+  request, with its method, its path, and a GraphQL request's variables, and each upload, each
+  upload's bytes, each update's body, and each ref creation's decoded body, as JSON lines, which a
+  test reads back. It holds its answer to a lookup of pull request 2 until the test releases it.
+  `test_actions.py` runs every action in an image whose gh is the stub, in place of the real one,
+  built from `tests/stub/Dockerfile`. Its `pr_checks` test joins the fake's network and gets the
+  fake's log URLs. `test_actions.py` also shows `attach` refused in a real cage, with the setting
+  `off` and with a path outside the roots. `test_pinned_gh.py` runs the plugin image against the
+  fake, and checks claims this plugin rests on. `pr_create` with `head` and no checkout gets past
+  the steps that need the current branch and git, and fails at the fake's answer to its next
+  request. `run_view` with `log_failed` writes its log cache under the image's `XDG_CACHE_HOME`
+  while the root filesystem is read-only. `job_log_url` returns the fake's `Location` without
+  following it, and the fake's 404 for a job the fake does not know. `pr_view` with a `pr` that the
+  schema takes, such as a URL with no scheme or a scheme after a leading space, names no repository
+  but the `--repo` one in any request. `pr_edit` gets past gh's pull-request lookup, which does not
+  ask for the classic-Projects field GitHub refuses, and applies the edit. `pr_edit` with `attach`
+  uploads each file to `uploads.github.com` with the token, and rewrites the body's references in
+  place, and a body that nests images in a numbered list inside a `<details>` block keeps its
+  structure and indents. When an upload fails, gh uploads no later file, still applies the edit, and
+  the result holds `pr_url` and `pr_number`. A file swapped for a symlink to `/proc/self/environ`
+  during gh's lookup still uploads the bytes the script checked. `tag_list` follows the fake's
+  `Link` header to the second page and prints bare tag names, and prints nothing for a prefix that
+  matches nothing. `tag_create` sends one request whose JSON body holds the ref and the sha, and
+  returns exit code 1 with `HTTP 422` for a tag that exists.
 
 ## Build and test
 

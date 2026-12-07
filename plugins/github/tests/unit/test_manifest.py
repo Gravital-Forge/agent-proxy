@@ -30,6 +30,8 @@ MANIFEST_ACTIONS = {
     "run_view",
     "run_list",
     "job_log_url",
+    "tag_list",
+    "tag_create",
 }
 GH_TOKEN = (EnvMount(env="GH_TOKEN"),)
 MINUTE = timedelta(seconds=60)
@@ -41,6 +43,16 @@ REPO_PROPERTY = {
 # No leading '-', no http: or https: scheme in any case, no '://', not empty.
 PR_PATTERN = r"^(?!-)(?![Hh][Tt][Tt][Pp][Ss]?:)(?![\s\S]*://)[\s\S]"
 NUMBER_PROPERTY = {"type": "integer", "minimum": 1}
+PREFIX_PROPERTY = {
+    "type": "string",
+    "pattern": r"^(?![\s\S]*(\.\.|\n))[A-Za-z0-9._/+-]*$",
+}
+TAG_PROPERTY = {
+    "type": "string",
+    "pattern": r"^(?![\s\S]*(\.\.|\n))[A-Za-z0-9][A-Za-z0-9._/+-]*$",
+}
+SHA_PROPERTY = {"type": "string", "pattern": r"^(?![\s\S]*\n)[0-9a-f]{40}$"}
+SHA = "0123456789abcdef0123456789abcdef01234567"
 TEXT_PROPERTY = {"type": "string"}
 NON_EMPTY_PROPERTY = {"type": "string", "minLength": 1}
 FLAG_PROPERTY = {"type": "boolean"}
@@ -83,6 +95,8 @@ SCRIPT_TIMEOUTS = {
     "pr_checks": timedelta(minutes=5),
     "pr_close": MINUTE,
     "job_log_url": MINUTE,
+    "tag_list": MINUTE,
+    "tag_create": MINUTE,
 }
 SCRIPT_OUTPUT_SCHEMA = {
     "type": "object",
@@ -174,6 +188,14 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
         {"repo": REPO_PROPERTY, "job_id": NUMBER_PROPERTY},
         {"repo", "job_id"},
     ),
+    "tag_list": (
+        {"repo": REPO_PROPERTY, "prefix": PREFIX_PROPERTY},
+        {"repo", "prefix"},
+    ),
+    "tag_create": (
+        {"repo": REPO_PROPERTY, "tag": TAG_PROPERTY, "sha": SHA_PROPERTY},
+        {"repo", "tag", "sha"},
+    ),
     "run_view": (
         {
             "repo": REPO_PROPERTY,
@@ -210,7 +232,7 @@ def test_manifest_parses_with_no_warning(manifest: Manifest) -> None:
 
 
 def test_manifest_declares_every_action(manifest: Manifest) -> None:
-    """The manifest declares the 11 GitHub actions and no other."""
+    """The manifest declares each GitHub action this plugin serves, and no other."""
     assert set(manifest.actions) == MANIFEST_ACTIONS
 
 
@@ -406,12 +428,39 @@ def test_pr_view_accepts_a_number_or_a_branch_as_pr(
         ("job_log_url", {"job_id": 0}),
         ("pr_create", {"base": "main", "head": "", "title": "t", "body": "b"}),
         ("pr_close", {"pr_number": 5, "force": True}),
+        ("tag_list", {}),
+        ("tag_list", {"prefix": "v", "force": True}),
+        *[
+            ("tag_list", {"prefix": prefix})
+            for prefix in ("../heads", "v0..1", "v?x", "v#x", "v%2e", "v x", "v\n")
+        ],
+        *[
+            ("tag_create", {"tag": tag, "sha": SHA})
+            for tag in (
+                "-v1",
+                ".v1",
+                "/v1",
+                "../heads/main",
+                "v0..1",
+                "v 1",
+                "v1\n",
+                "",
+            )
+        ],
+        *[
+            ("tag_create", {"tag": "v1", "sha": sha})
+            for sha in (SHA[:39], SHA + "0", SHA.upper(), "g" * 40, SHA + "\n")
+        ],
+        ("tag_create", {"tag": "v1", "sha": SHA, "force": True}),
     ],
 )
 def test_action_refuses_an_input_outside_its_schema(
     manifest: Manifest, name: str, arguments: dict[str, object]
 ) -> None:
-    """No field to edit, an option as pr, a zero number, or a stray member fails."""
+    """No field to edit, an option as pr, a zero number, or a stray member fails.
+
+    A tag action also refuses a prefix, a tag, or a sha outside its pattern.
+    """
     with pytest.raises(InputError):
         validate_input(manifest.actions[name], {"repo": "o/n", **arguments})
 
@@ -424,12 +473,21 @@ def test_action_refuses_an_input_outside_its_schema(
         ("pr_reply", {"pr_number": 5, "body": "b", "comment_id": 9}),
         ("pr_close", {"pr_number": 5, "comment": "", "delete_branch": True}),
         ("job_log_url", {"job_id": 1}),
+        *[("tag_list", {"prefix": prefix}) for prefix in ("", "v", "v0.", "release/1")],
+        *[
+            ("tag_create", {"tag": tag, "sha": SHA})
+            for tag in ("v0.6.1", "release/1.0")
+        ],
     ],
 )
 def test_action_accepts_an_input_inside_its_schema(
     manifest: Manifest, name: str, arguments: dict[str, object]
 ) -> None:
-    """An empty field to edit, a branch as pr, and every optional member pass."""
+    """An empty field to edit, a branch as pr, and every optional member pass.
+
+    A tag action accepts a prefix or a tag of letters, digits, and . _ / + -,
+    and a sha of 40 lowercase hex digits.
+    """
     validate_input(manifest.actions[name], {"repo": "o/n", **arguments})
 
 
