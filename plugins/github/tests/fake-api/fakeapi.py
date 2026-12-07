@@ -33,8 +33,9 @@ It prints one JSON line for each request: its method and its path before any
 query under request, and the variables of a GraphQL request, or null for any
 other request, under variables. It prints one JSON line for each upload, with
 the file's name and the request's Host and Authorization headers, one with the
-upload's bytes as text under upload_bytes, and one for each update, with the
-body it sets. It answers any other request with 404.
+upload's bytes as text under upload_bytes, one for each update, with the
+body it sets, and one for each ref creation, with the decoded body. It answers
+any other request with 404.
 
 It holds the answer to a pull-request lookup whose GraphQL variable pr_number
 is 2: it prints {"lookup_held": true}, then waits for the file

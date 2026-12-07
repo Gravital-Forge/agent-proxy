@@ -159,14 +159,14 @@ cage's egress proxy, and its default TLS context reads `SSL_CERT_FILE`.
 `tag_list` and `tag_create` each run one `gh api` call, and the result is gh's result, unchanged.
 Each takes `repo`, as [The `repo` input](#the-repo-input) gives, and checks it against
 `GITHUB_REPOS`, as every action does. Their other inputs are required, and each must match a
-pattern. The patterns keep each value inside its place in the API path, and keep every ref that the
-plugin lists or creates inside `refs/tags/`.
+pattern. Each action refuses any other member. The patterns keep each value inside its place in the
+API path, and keep every ref that the plugin lists or creates inside `refs/tags/`.
 
 - `tag_list` takes `prefix`. It matches `[A-Za-z0-9._/+-]*`, so it may be empty, and it holds
   neither `..` nor a newline. An empty `prefix` lists every tag.
 - `tag_create` takes `tag` and `sha`. `tag` begins with a letter or a digit, then holds only
   `[A-Za-z0-9._/+-]`, and holds neither `..` nor a newline. `sha` is 40 lowercase hexadecimal
-  characters, a full object name, with no newline after it. Each action refuses any other member.
+  characters, a full object name, with no newline after it.
 
 `tag_list` runs `gh api --paginate` on `repos/<repo>/git/matching-refs/tags/<prefix>`, and gh's
 `--jq` strips `refs/tags/` from each ref. gh follows every page. `stdout` holds one tag name per
@@ -494,28 +494,28 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
   the prefix `v` in two pages, linked by a `Link` header, and the prefix `zz` with an empty list. It
   answers a ref creation with the new ref, or with a 422 for a tag that exists. It logs each
   request, with its method, its path, and a GraphQL request's variables, and each upload, each
-  upload's bytes, and each update's body, as JSON lines, which a test reads back. It holds its
-  answer to a lookup of pull request 2 until the test releases it. `test_actions.py` runs every
-  action in an image whose gh is the stub, in place of the real one, built from
-  `tests/stub/Dockerfile`. Its `pr_checks` test joins the fake's network and gets the fake's log
-  URLs. `test_actions.py` also shows `attach` refused in a real cage, with the setting `off` and
-  with a path outside the roots. `test_pinned_gh.py` runs the plugin image against the fake, and
-  checks claims this plugin rests on. `pr_create` with `head` and no checkout gets past the steps
-  that need the current branch and git, and fails at the fake's answer to its next request.
-  `run_view` with `log_failed` writes its log cache under the image's `XDG_CACHE_HOME` while the
-  root filesystem is read-only. `job_log_url` returns the fake's `Location` without following it,
-  and the fake's 404 for a job the fake does not know. `pr_view` with a `pr` that the schema takes,
-  such as a URL with no scheme or a scheme after a leading space, names no repository but the
-  `--repo` one in any request. `pr_edit` gets past gh's pull-request lookup, which does not ask for
-  the classic-Projects field GitHub refuses, and applies the edit. `pr_edit` with `attach` uploads
-  each file to `uploads.github.com` with the token, and rewrites the body's references in place, and
-  a body that nests images in a numbered list inside a `<details>` block keeps its structure and
-  indents. When an upload fails, gh uploads no later file, still applies the edit, and the result
-  holds `pr_url` and `pr_number`. A file swapped for a symlink to `/proc/self/environ` during gh's
-  lookup still uploads the bytes the script checked. `tag_list` follows the fake's `Link` header to
-  the second page and prints bare tag names, and prints nothing for a prefix that matches nothing.
-  `tag_create` sends one request whose JSON body holds the ref and the sha, and returns exit code 1
-  with `HTTP 422` for a tag that exists.
+  upload's bytes, each update's body, and each ref creation's decoded body, as JSON lines, which a
+  test reads back. It holds its answer to a lookup of pull request 2 until the test releases it.
+  `test_actions.py` runs every action in an image whose gh is the stub, in place of the real one,
+  built from `tests/stub/Dockerfile`. Its `pr_checks` test joins the fake's network and gets the
+  fake's log URLs. `test_actions.py` also shows `attach` refused in a real cage, with the setting
+  `off` and with a path outside the roots. `test_pinned_gh.py` runs the plugin image against the
+  fake, and checks claims this plugin rests on. `pr_create` with `head` and no checkout gets past
+  the steps that need the current branch and git, and fails at the fake's answer to its next
+  request. `run_view` with `log_failed` writes its log cache under the image's `XDG_CACHE_HOME`
+  while the root filesystem is read-only. `job_log_url` returns the fake's `Location` without
+  following it, and the fake's 404 for a job the fake does not know. `pr_view` with a `pr` that the
+  schema takes, such as a URL with no scheme or a scheme after a leading space, names no repository
+  but the `--repo` one in any request. `pr_edit` gets past gh's pull-request lookup, which does not
+  ask for the classic-Projects field GitHub refuses, and applies the edit. `pr_edit` with `attach`
+  uploads each file to `uploads.github.com` with the token, and rewrites the body's references in
+  place, and a body that nests images in a numbered list inside a `<details>` block keeps its
+  structure and indents. When an upload fails, gh uploads no later file, still applies the edit, and
+  the result holds `pr_url` and `pr_number`. A file swapped for a symlink to `/proc/self/environ`
+  during gh's lookup still uploads the bytes the script checked. `tag_list` follows the fake's
+  `Link` header to the second page and prints bare tag names, and prints nothing for a prefix that
+  matches nothing. `tag_create` sends one request whose JSON body holds the ref and the sha, and
+  returns exit code 1 with `HTTP 422` for a tag that exists.
 
 ## Build and test
 
