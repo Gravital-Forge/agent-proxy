@@ -144,6 +144,39 @@ def test_pr_reply_posts_a_reply_to_a_comment(run_action: RunAction) -> None:
     )
 
 
+def test_tag_list_matches_the_refs_under_the_prefix(run_action: RunAction) -> None:
+    """The tag_list action calls gh api --paginate on the prefix's matching refs."""
+    outcome = run_action("tag_list", {"repo": "o/n", "prefix": "v"}, env=LISTED)
+
+    assert outcome.content == echoed(
+        "api",
+        "--paginate",
+        "--jq",
+        '.[].ref | ltrimstr("refs/tags/")',
+        "repos/o/n/git/matching-refs/tags/v",
+    )
+
+
+def test_tag_create_posts_the_ref_and_the_sha(run_action: RunAction) -> None:
+    """The tag_create action posts refs/tags/<tag> at the sha to the refs endpoint."""
+    sha = "0123456789abcdef0123456789abcdef01234567"
+
+    outcome = run_action(
+        "tag_create", {"repo": "o/n", "tag": "v0.6.1", "sha": sha}, env=LISTED
+    )
+
+    assert outcome.content == echoed(
+        "api",
+        "-X",
+        "POST",
+        "repos/o/n/git/refs",
+        "-f",
+        "ref=refs/tags/v0.6.1",
+        "-f",
+        f"sha={sha}",
+    )
+
+
 def test_pr_checks_appends_each_failed_jobs_log_url(
     run_action: RunAction, fake_api_network: str, fake_api_ca: Path
 ) -> None:

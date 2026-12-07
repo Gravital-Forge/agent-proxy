@@ -17,6 +17,6 @@ COPY scripts/github_plugin /plugin/github_plugin
 COPY scripts/entry /plugin/entry
 RUN ln -s /plugin/entry /usr/local/bin/gh-cage \
     && mkdir /plugin/bin \
-    && for action in pr_create pr_edit pr_view pr_fetch pr_reply pr_checks pr_close job_log_url; do \
+    && for action in pr_create pr_edit pr_view pr_fetch pr_reply pr_checks pr_close job_log_url tag_list tag_create; do \
         ln -s /plugin/entry "/plugin/bin/$action"; \
     done

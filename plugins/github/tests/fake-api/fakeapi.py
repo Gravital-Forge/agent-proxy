@@ -17,6 +17,14 @@ repository, which gh asks for when it attaches files. It refuses a lookup
 that asks for the classic-Projects field projectCards with the error GitHub
 gives for that field.
 
+It serves the tags of repository o/n whose names start with v in two pages: a
+GET of the matching refs for the prefix v answers refs/tags/v0.1.0 and
+refs/tags/v0.2.0 with a Link header to page 2, and the same path with the query
+page=2 answers refs/tags/v0.3.0. The prefix zz matches nothing and answers an
+empty list. A POST to /repos/o/n/git/refs creates a ref: it prints the decoded
+body under ref_create, answers 422 for refs/tags/v0.1.0, which exists, and
+answers 201 for any other ref.
+
 A POST to /user-attachments/assets uploads the file its name query parameter
 names: upload-fails.png answers 422, and any other name answers 201 with the
 asset URL https://github.com/user-attachments/assets/fake-<name>.
@@ -72,6 +80,18 @@ JSON_ANSWERS: dict[str, object] = {
     },
 }
 NOT_FOUND = {"message": "Not Found"}
+TAGS_PATH = "/repos/o/n/git/matching-refs/tags/"
+TAG_PAGES_PATH = TAGS_PATH + "v"
+NO_TAGS_PATH = TAGS_PATH + "zz"
+NEXT_TAG_PAGE_LINK = (
+    '<https://api.github.com/repos/o/n/git/matching-refs/tags/v?page=2>; rel="next"'
+)
+REFS_PATH = "/repos/o/n/git/refs"
+EXISTING_REF = "refs/tags/v0.1.0"
+REF_EXISTS = {"message": "Reference already exists"}
+TAG_FIRST_PAGE = ("v0.1.0", "v0.2.0")
+TAG_SECOND_PAGE = ("v0.3.0",)
+TAG_SHA = "a" * 40
 GRAPHQL_PATH = "/graphql"
 REPOSITORY_QUERY = "query RepositoryInfo("
 REPOSITORY = {
@@ -160,6 +180,16 @@ def logs_archive() -> bytes:
     return buffer.getvalue()
 
 
+def ref_answer(ref: str, sha: str) -> dict[str, object]:
+    """Return GitHub's JSON for the ref ref, which points at the commit sha."""
+    return {"ref": ref, "object": {"sha": sha, "type": "commit"}}
+
+
+def tag_refs(names: tuple[str, ...]) -> list[dict[str, object]]:
+    """Return GitHub's JSON for the tag refs of the tags names."""
+    return [ref_answer(f"refs/tags/{name}", TAG_SHA) for name in names]
+
+
 def graphql_answer(body: str) -> object | None:
     """Return the answer to the GraphQL request body, or None for one not known."""
     if REPOSITORY_QUERY in body:
@@ -193,9 +223,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """Answer a GET by its path before any query."""
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
         log_event({"request": f"GET {path}", "variables": None})
-        if path == LOGS_PATH:
+        if path == TAG_PAGES_PATH:
+            self._answer_tag_page(parse_qs(query))
+        elif path == NO_TAGS_PATH:
+            self._send_json(200, [])
+        elif path == LOGS_PATH:
             self._send(200, "application/zip", logs_archive())
         elif path in JOB_LOG_REDIRECTS:
             self._send_redirect(JOB_LOG_REDIRECTS[path])
@@ -214,8 +248,27 @@ class Handler(BaseHTTPRequestHandler):
             self._answer_upload(parse_qs(query).get("name", [""])[0], body)
         elif path == GRAPHQL_PATH:
             self._answer_graphql(body.decode())
+        elif path == REFS_PATH:
+            self._answer_ref_create(json.loads(body))
         else:
             self._send_json(404, NOT_FOUND)
+
+    def _answer_tag_page(self, query: dict[str, list[str]]) -> None:
+        if "2" in query.get("page", []):
+            self._send_json(200, tag_refs(TAG_SECOND_PAGE))
+        else:
+            self._send_json(
+                200,
+                tag_refs(TAG_FIRST_PAGE),
+                headers={"Link": NEXT_TAG_PAGE_LINK},
+            )
+
+    def _answer_ref_create(self, body: dict[str, str]) -> None:
+        log_event({"ref_create": body})
+        if body["ref"] == EXISTING_REF:
+            self._send_json(422, REF_EXISTS)
+        else:
+            self._send_json(201, ref_answer(body["ref"], body["sha"]))
 
     def _read_body(self) -> bytes:
         """Return the request body, whether it is sized or chunked."""
@@ -264,8 +317,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json(200, answer)
 
-    def _send_json(self, status: int, document: object) -> None:
-        self._send(status, "application/json", json.dumps(document).encode())
+    def _send_json(
+        self, status: int, document: object, headers: dict[str, str] | None = None
+    ) -> None:
+        self._send(status, "application/json", json.dumps(document).encode(), headers)
 
     def _send_redirect(self, location: str) -> None:
         self.send_response(302)
@@ -273,9 +328,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _send(self, status: int, content_type: str, body: bytes) -> None:
+    def _send(
+        self,
+        status: int,
+        content_type: str,
+        body: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

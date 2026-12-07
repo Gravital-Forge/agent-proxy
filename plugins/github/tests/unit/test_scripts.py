@@ -13,6 +13,7 @@ from github_plugin import attachments, scripts
 
 STUB_DIR = Path(__file__).parents[1] / "stub"
 TOKEN = "unit-token"
+SHA = "0123456789abcdef0123456789abcdef01234567"
 DEFAULT_FIELDS = "number,title,url,headRefName,state,statusCheckRollup"
 CHECKS_7 = (
     "build\tfail\t1m\thttps://github.com/o/n/actions/runs/101/job/1\t\n"
@@ -45,6 +46,8 @@ SCRIPT_INPUTS: dict[str, dict[str, object]] = {
     "pr_checks": {"repo": "o/n", "pr_number": 3},
     "pr_close": {"repo": "o/n", "pr_number": 3},
     "job_log_url": {"repo": "o/n", "job_id": 1},
+    "tag_list": {"repo": "o/n", "prefix": "v"},
+    "tag_create": {"repo": "o/n", "tag": "v0.6.1", "sha": SHA},
 }
 GH_SCRIPT_ACTIONS = sorted(set(SCRIPT_INPUTS) - {"job_log_url"})
 
@@ -209,6 +212,8 @@ def test_actions_holds_each_script_action() -> None:
         "pr_checks",
         "pr_close",
         "job_log_url",
+        "tag_list",
+        "tag_create",
     }
 
 
@@ -910,6 +915,50 @@ def test_pr_close_without_options_closes_only() -> None:
     result = scripts.pr_close({"repo": "o/n", "pr_number": 5})
 
     assert result == _echo("pr", "close", "5", "--repo", "o/n")
+
+
+def test_tag_list_paginates_the_refs_under_the_prefix_and_strips_their_namespace() -> (
+    None
+):
+    """tag_list follows every page and prints each tag's bare name."""
+    result = scripts.tag_list({"repo": "o/n", "prefix": "v"})
+
+    assert result == _echo(
+        "api",
+        "--paginate",
+        "--jq",
+        '.[].ref | ltrimstr("refs/tags/")',
+        "repos/o/n/git/matching-refs/tags/v",
+    )
+
+
+def test_tag_list_with_an_empty_prefix_matches_every_tag() -> None:
+    """An empty prefix leaves the path ending at tags/."""
+    result = scripts.tag_list({"repo": "o/n", "prefix": ""})
+
+    assert result == _echo(
+        "api",
+        "--paginate",
+        "--jq",
+        '.[].ref | ltrimstr("refs/tags/")',
+        "repos/o/n/git/matching-refs/tags/",
+    )
+
+
+def test_tag_create_posts_a_lightweight_tag_ref_at_the_commit() -> None:
+    """tag_create posts refs/tags/<tag> and the sha, each as one -f item."""
+    result = scripts.tag_create({"repo": "o/n", "tag": "v0.6.1", "sha": SHA})
+
+    assert result == _echo(
+        "api",
+        "-X",
+        "POST",
+        "repos/o/n/git/refs",
+        "-f",
+        "ref=refs/tags/v0.6.1",
+        "-f",
+        f"sha={SHA}",
+    )
 
 
 def test_run_script_runs_the_named_action_on_its_json_input() -> None:

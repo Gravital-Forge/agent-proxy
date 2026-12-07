@@ -264,6 +264,57 @@
         "additionalProperties": false
       }
     },
+    "tag_list": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"},
+          "prefix": {"type": "string", "pattern": "^(?![\\s\\S]*(\\.\\.|\\n))[A-Za-z0-9._/+-]*$"}
+        },
+        "required": ["repo", "prefix"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "GH_TOKEN"}],
+      "timeout": "60s",
+      "executable": "/plugin/bin/tag_list",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
+    "tag_create": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"},
+          "tag": {"type": "string", "pattern": "^(?![\\s\\S]*(\\.\\.|\\n))[A-Za-z0-9][A-Za-z0-9._/+-]*$"},
+          "sha": {"type": "string", "pattern": "^(?![\\s\\S]*\\n)[0-9a-f]{40}$"}
+        },
+        "required": ["repo", "tag", "sha"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "GH_TOKEN"}],
+      "timeout": "60s",
+      "executable": "/plugin/bin/tag_create",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
     "run_view": {
       "kind": "command",
       "input_schema": {
