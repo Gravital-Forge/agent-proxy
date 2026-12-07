@@ -2,6 +2,13 @@
 
 This file holds one entry per release, newest first.
 
+## 0.4.0
+
+- The [github](plugins/github/README.md) plugin's `tag_list` lists the tags of a listed repository
+  whose names start with a prefix, as [Tags](plugins/github/README.md#tags) gives.
+- The github plugin's `tag_create` creates a lightweight tag at a commit, and never moves or deletes
+  a ref, as [Tags](plugins/github/README.md#tags) gives.
+
 ## 0.3.0
 
 - CIDR egress: a grant or a provided credential's entry may name `cidrs` beside `domains`, so its
