@@ -75,6 +75,7 @@ Each plugin is an image whose actions run in a cage. The repository holds these 
 | [hcp-terraform](plugins/hcp-terraform/README.md) | Scripts that read HCP Terraform runs and logs |
 | [github-app](plugins/github-app/README.md)       | A provider of GitHub App installation tokens  |
 | [neon](plugins/neon/README.md)                   | Scripts that make short-lived Neon branches   |
+| [agentmail](plugins/agentmail/README.md)         | Scripts that send, reply to, and read mail    |
 
 [Writing a plugin](docs/writing-a-plugin.md) tells a plugin author how to add one.
 

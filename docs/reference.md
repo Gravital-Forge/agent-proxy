@@ -113,8 +113,9 @@ A grant has these fields:
   settings, not secrets: they live in the config file, and the credential store holds none of them.
   Each plugin's README gives the settings it reads: [git](../plugins/git/README.md#a-grant),
   [github](../plugins/github/README.md#a-grant),
-  [hcp-terraform](../plugins/hcp-terraform/README.md#a-grant), and
-  [neon](../plugins/neon/README.md#a-grant).
+  [hcp-terraform](../plugins/hcp-terraform/README.md#a-grant),
+  [neon](../plugins/neon/README.md#a-grant), and
+  [agentmail](../plugins/agentmail/README.md#a-grant).
 
 A grant, for example:
 

@@ -2,6 +2,16 @@
 
 This file holds one entry per release, newest first.
 
+## 0.6.0
+
+- The [agentmail](plugins/agentmail/README.md) plugin sends, replies to, and reads mail through
+  AgentMail. Its five actions list the granted inboxes, send a message, reply to a message, list an
+  inbox's threads, and read one thread, as [The actions](plugins/agentmail/README.md#the-actions)
+  gives. The API key stays with the proxy.
+- The agentmail grant's `AGENTMAIL_INBOXES` names the inboxes a scope may use, and its
+  `AGENTMAIL_RECIPIENTS` names the addresses a send or a reply may reach. The plugin refuses any
+  other, as [The grant's settings](plugins/agentmail/README.md#the-grants-settings) gives.
+
 ## 0.5.0
 
 - File uploads: an agent sends a file of up to `max_upload_size` to a one-time URL, and passes the
