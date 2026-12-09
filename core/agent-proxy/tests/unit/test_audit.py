@@ -38,6 +38,7 @@ FIELD_NAMES = [
     "truncated",
     "refusal",
     "credential",
+    "upload",
 ]
 
 _REAL_CLOSE = os.close
@@ -93,7 +94,7 @@ def test_the_audit_refusal_names_the_call_and_withholds_its_result() -> None:
     )
 
 
-def test_each_line_is_json_with_exactly_the_fourteen_keys(directory: Path) -> None:
+def test_each_line_is_json_with_exactly_the_fifteen_keys(directory: Path) -> None:
     """Every line parses as one JSON object keyed by the record's fields, in order."""
     _write(directory, [_record("call-0001"), _record("call-0002")])
 
@@ -123,6 +124,7 @@ def test_a_line_holds_the_record_values(directory: Path) -> None:
         "truncated": False,
         "refusal": None,
         "credential": None,
+        "upload": None,
     }
 
 
@@ -143,6 +145,18 @@ def test_a_provider_run_s_line_names_its_provided_credential(directory: Path) ->
     assert line["token_name"] is None
     assert line["scope"] is None
     assert line["arguments"] is None
+
+
+def test_an_upload_record_s_line_carries_its_upload_field(directory: Path) -> None:
+    """A record that names an upload carries that mapping as the line's upload."""
+    upload = {"id": "upl_" + "A" * 22, "bytes": 5, "sha256": "f" * 64}
+    record = dataclasses.replace(
+        _record(), action="agent-proxy_upload_put", upload=upload
+    )
+
+    line = _line_of(directory, record)
+
+    assert line["upload"] == upload
 
 
 def _line_of(directory: Path, record: AuditRecord) -> dict[str, object]:

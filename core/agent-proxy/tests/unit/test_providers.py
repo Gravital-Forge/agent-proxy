@@ -649,6 +649,7 @@ def test_a_successful_run_writes_one_audit_line_without_the_value(
         "truncated": False,
         "refusal": None,
         "credential": "app-token",
+        "upload": None,
     }
     assert SECRET not in _audit_text(harness)
 

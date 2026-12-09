@@ -41,6 +41,7 @@ from agent_proxy.runner import (
     LOG_OPTIONS,
     TMPFS_OPTIONS,
     TMPFS_PATH,
+    UPLOADS_MOUNT,
     VERIFIER_IMAGE,
     VERIFIER_MOUNT,
     VERIFIER_PATH,
@@ -230,6 +231,7 @@ def _cage_call(
     overflow_dir: str = "/overflow",
     max_cages: int = 2,
     provided: Mapping[str, str] = types.MappingProxyType({}),
+    uploads: Mapping[str, str] = types.MappingProxyType({}),
 ) -> CageCall:
     return CageCall(
         call_id=call_id,
@@ -241,6 +243,7 @@ def _cage_call(
         overflow_dir=overflow_dir,
         max_cages=max_cages,
         provided=provided,
+        uploads=uploads,
     )
 
 
@@ -795,6 +798,7 @@ def test_the_cage_constants_are_the_spec_s() -> None:
     assert CAGE_PIDS_LIMIT == 1024
     assert CAGE_MEMORY_BYTES == 4 * 2**30
     assert dict(LOG_OPTIONS) == {"max-size": "512m", "max-file": "2"}
+    assert UPLOADS_MOUNT == "/run/agent-proxy/uploads"
 
 
 def test_run_creates_a_hardened_command_cage_whose_verifier_runs_its_argv(
@@ -1179,6 +1183,140 @@ def test_run_never_takes_a_file_credential_from_the_provided_values(
 
     assert str(excinfo.value) == unset_message("app-token")
     client.containers.create.assert_not_called()
+
+
+_UPLOAD_ID = "upl_" + "A" * 22
+_COVER_ID = "upl_" + "B" * 22
+_UPLOADS_DIR = "/var/lib/agent-proxy/uploads"
+_UPLOAD_SCRIPT = ScriptAction(
+    name="attach",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "file": {"type": "string", "pattern": "^upl_"},
+            "cover": {"type": "string", "pattern": "^upl_"},
+            "title": {"type": "string"},
+        },
+        "required": ["file"],
+    },
+    credentials=(),
+    timeout=timedelta(seconds=10),
+    executable="/plugin/attach",
+    output_schema={"type": "object"},
+    upload_inputs=("file", "cover"),
+)
+
+
+def test_a_cage_call_holds_no_upload_unless_given_one() -> None:
+    """A call built without uploads carries an empty map of them."""
+    cage_call = CageCall(
+        call_id=CALL_ID,
+        image=IMAGE,
+        action=_echo(),
+        grant=_GRANT,
+        arguments={"text": "hi"},
+        network=NETWORK,
+        overflow_dir="/overflow",
+        max_cages=2,
+    )
+
+    assert cage_call.uploads == {}
+
+
+def test_run_sends_a_script_each_upload_s_mount_path_in_place_of_its_id(
+    store: CredentialStore,
+) -> None:
+    """Each upload input reads its mount path on stdin; other inputs stay as given."""
+    client = _client(out=b"{}")
+
+    _run(
+        client,
+        store,
+        _cage_call(
+            _UPLOAD_SCRIPT,
+            {"file": _UPLOAD_ID, "cover": _COVER_ID, "title": "Q3"},
+            uploads={
+                "file": f"{_UPLOADS_DIR}/{_UPLOAD_ID}",
+                "cover": f"{_UPLOADS_DIR}/{_COVER_ID}",
+            },
+        ),
+    )
+
+    _stdin(client).sendall.assert_called_once_with(
+        b'{"file":"/run/agent-proxy/uploads/file",'
+        b'"cover":"/run/agent-proxy/uploads/cover","title":"Q3"}'
+    )
+
+
+def test_run_checks_the_input_with_each_upload_id_as_the_agent_passed_it(
+    store: CredentialStore,
+) -> None:
+    """The schema sees the ID, so a pattern only the ID meets still passes."""
+    client = _client(out=b"{}")
+
+    _run(
+        client,
+        store,
+        _cage_call(
+            _UPLOAD_SCRIPT,
+            {"file": _UPLOAD_ID},
+            uploads={"file": f"{_UPLOADS_DIR}/{_UPLOAD_ID}"},
+        ),
+    )
+
+    _container(client).start.assert_called_once_with()
+
+
+def test_run_binds_each_upload_read_only_after_the_grant_s_mounts(
+    tmp_path: Path, store: CredentialStore
+) -> None:
+    """An upload binds its file read-only at its mount path, before the verifier."""
+    store.set("deploy-key", b"key")
+    grant = Grant(
+        roots=[Root(path=str(tmp_path), mode="rw")],
+        domains=[],
+        credentials={"deploy-key": FileMount(file="/run/credentials/deploy")},
+    )
+    client = _client(out=b"{}")
+
+    _run(
+        client,
+        store,
+        _cage_call(
+            _UPLOAD_SCRIPT,
+            {"file": _UPLOAD_ID, "cover": _COVER_ID},
+            grant=grant,
+            uploads={
+                "file": f"{_UPLOADS_DIR}/{_UPLOAD_ID}",
+                "cover": f"{_UPLOADS_DIR}/{_COVER_ID}",
+            },
+        ),
+    )
+
+    assert client.containers.create.call_args.kwargs["mounts"] == [
+        docker.types.Mount(
+            target=str(tmp_path), source=str(tmp_path), type="bind", read_only=False
+        ),
+        docker.types.Mount(
+            target="/run/credentials/deploy",
+            source=str(store.path("deploy-key")),
+            type="bind",
+            read_only=True,
+        ),
+        docker.types.Mount(
+            target="/run/agent-proxy/uploads/file",
+            source=f"{_UPLOADS_DIR}/{_UPLOAD_ID}",
+            type="bind",
+            read_only=True,
+        ),
+        docker.types.Mount(
+            target="/run/agent-proxy/uploads/cover",
+            source=f"{_UPLOADS_DIR}/{_COVER_ID}",
+            type="bind",
+            read_only=True,
+        ),
+        _verifier_mount(),
+    ]
 
 
 def test_run_creates_a_provider_cage_whose_verifier_runs_its_executable(

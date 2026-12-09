@@ -3,13 +3,15 @@
 import contextlib
 import json
 import signal
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import NoReturn, Self
+from types import MappingProxyType
+from typing import NoReturn, Self, cast
 
 import uvicorn
 from anyio import to_thread
@@ -29,6 +31,7 @@ from agent_proxy.auth import TokenRecord, TokenStore, TokenStoreError
 from agent_proxy.credentials import CredentialStore
 from agent_proxy.egress import Allowlist, EgressProxies, cage_network
 from agent_proxy.errors import ProxyError
+from agent_proxy.plugins import CommandAction, ScriptAction, schema_validator
 from agent_proxy.providers import ProvidedCredentials
 from agent_proxy.reload import (
     CONTROL_SOCKET_NAME,
@@ -55,12 +58,41 @@ from agent_proxy.selfcheck import (
     CheckReport,
     SelfCheck,
 )
+from agent_proxy.uploads import CreatedUpload, UploadStore
 
 REFUSAL_PREFIX = "agent-proxy refused: "
 TOKENLESS_LINE_INTERVAL = timedelta(seconds=60)
+UPLOAD_CREATE_TOOL = "agent-proxy_upload_create"
+UPLOAD_DELETE_TOOL = "agent-proxy_upload_delete"
+UPLOAD_CREATE_INPUT_SCHEMA: Mapping[str, object] = MappingProxyType(
+    {"type": "object", "properties": {}, "additionalProperties": False}
+)
+UPLOAD_CREATE_DESCRIPTION = (
+    "Create an upload, to pass a file to an action input that takes one."
+    " Send the file's bytes with curl --upload-file <path> '<url>', using the"
+    " url this tool returns; the URL takes one file of at most max_bytes."
+    " Then pass upload_id as the action's upload input. The upload expires at"
+    " expires_at, one hour after its creation; delete it with"
+    f" {UPLOAD_DELETE_TOOL} when you are done with it."
+)
+UPLOAD_DELETE_INPUT_SCHEMA: Mapping[str, object] = MappingProxyType(
+    {
+        "type": "object",
+        "properties": {"upload_id": {"type": "string"}},
+        "required": ["upload_id"],
+        "additionalProperties": False,
+    }
+)
+UPLOAD_DELETE_DESCRIPTION = (
+    "Delete an upload of this token and its file. This frees the upload's slot"
+    " under the limit of live uploads a token holds at once."
+)
 _BEARER_SCHEME = "bearer"
 _UNAUTHENTICATED_REFUSAL = "the bearer token is missing, unknown, revoked, or expired"
 _STORE_UNREADABLE_REFUSAL = "the token store could not be read"
+_UPLOAD_STORE_REFUSAL = "the upload store could not be read or written"
+_UPLOADS_OFF_REFUSAL = "uploads are off in the config in force"
+_UPLOAD_PATH = "uploads/{upload_id}/{secret}"
 _SERVER_NAME = "agent-proxy"
 _MCP_PATH = "/mcp"
 _AUTHORIZATION_HEADER = "authorization"
@@ -74,10 +106,17 @@ class CallRefusedError(ProxyError):
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """One listed tool: its name and its input schema."""
+    """One listed tool: its name, its input schema, and its MCP description."""
 
     name: str
     input_schema: Mapping[str, object]
+    description: str | None = None
+
+
+_UPLOAD_SPECS = (
+    ToolSpec(UPLOAD_CREATE_TOOL, UPLOAD_CREATE_INPUT_SCHEMA, UPLOAD_CREATE_DESCRIPTION),
+    ToolSpec(UPLOAD_DELETE_TOOL, UPLOAD_DELETE_INPUT_SCHEMA, UPLOAD_DELETE_DESCRIPTION),
+)
 
 
 @dataclass(frozen=True)
@@ -128,6 +167,24 @@ class _Call:
             refusal=None,
         )
 
+    def upload_line(self, token: TokenRecord, upload_id: str) -> AuditRecord:
+        """Return the audit record of an upload tool's call that ran on upload_id."""
+        return AuditRecord(
+            timestamp=self.started_at,
+            call_id=self.call_id,
+            token_name=token.name,
+            scope=token.scope,
+            action=self.tool,
+            arguments=self.arguments,
+            exit_code=None,
+            duration_ms=self._elapsed_ms(),
+            stdout_bytes=None,
+            stderr_bytes=None,
+            truncated=False,
+            refusal=None,
+            upload={"id": upload_id},
+        )
+
     def refusal_line(self, token: TokenRecord | None, refusal: str) -> AuditRecord:
         """Return the audit record of a call refused now with refusal.
 
@@ -170,6 +227,7 @@ class CallGateway:
         provided: ProvidedCredentials,
         self_check: SelfCheck,
         audit: AuditWriter,
+        uploads: UploadStore,
         now: Callable[[], datetime],
     ) -> None:
         """Hold the stores and collaborators; now returns the current time in UTC."""
@@ -179,6 +237,7 @@ class CallGateway:
         self._provided = provided
         self._self_check = self_check
         self._audit = audit
+        self._uploads = uploads
         self._now = now
         self._tokenless_lock = threading.Lock()
         self._tokenless_line_at: datetime | None = None
@@ -187,6 +246,7 @@ class CallGateway:
     def list_tools(self, authorization: str | None) -> list[ToolSpec]:
         """Return the self-check and one spec per grant of the token's scope, by name.
 
+        Both upload tools are listed too when uploads are open for the scope.
         The token is verified and its use is not recorded. The list is empty
         when the token does not verify or when the token store cannot be read.
         A token whose scope the config in force does not define lists the
@@ -209,14 +269,22 @@ class CallGateway:
                 plugin, action = key.split(".", 1)
                 schema = snapshot.manifests[plugin].tools[action].input_schema
                 specs.append(ToolSpec(f"{plugin}_{action}", schema))
+        if _uploads_refusal(snapshot, record.scope) is None:
+            specs.extend(_UPLOAD_SPECS)
         return sorted(specs, key=lambda spec: spec.name)
 
     def call(
-        self, authorization: str | None, tool: str, arguments: Mapping[str, object]
+        self,
+        authorization: str | None,
+        tool: str,
+        arguments: Mapping[str, object],
+        base_url: str,
     ) -> Mapping[str, object]:
         """Run one call of tool with arguments, audit it, and return its content.
 
-        The self-check tool returns its report; every other tool runs a cage.
+        The self-check tool returns its report, and each upload tool its reply;
+        every other tool runs a cage. base_url is the URL the request reached
+        the proxy at, ending in "/"; an upload's URL starts with it.
 
         Raises:
             CallRefusedError: the call is refused, or its audit line cannot be
@@ -231,6 +299,10 @@ class CallGateway:
             self._refuse_tokenless(call, error)
         if tool == SELF_CHECK_TOOL:
             return self._self_check_call(call, token)
+        if tool == UPLOAD_CREATE_TOOL:
+            return self._upload_create_call(call, token, base_url)
+        if tool == UPLOAD_DELETE_TOOL:
+            return self._upload_delete_call(call, token)
         return self._cage_call(call, token)
 
     def _start(self, tool: str, arguments: Mapping[str, object]) -> _Call:
@@ -252,7 +324,7 @@ class CallGateway:
                 action ran.
         """
         try:
-            outcome = self._run(call, token.scope)
+            outcome = self._run(call, token)
         except _AFTER_START_ERRORS as error:
             refusal = str(error)
             self._write_ran(call.refusal_line(token, refusal))
@@ -275,6 +347,86 @@ class CallGateway:
             self._refuse(call, token, error)
         self._write(call.check_line(token.name, token.scope))
         return report.content()
+
+    def _upload_create_call(
+        self, call: _Call, token: TokenRecord, base_url: str
+    ) -> Mapping[str, object]:
+        """Create an upload of the token, audit the call, and return the reply.
+
+        Raises:
+            CallRefusedError: the call is refused, or its audit line cannot be
+                written.
+        """
+        try:
+            created, max_bytes = self._create_upload(call, token)
+        except ProxyError as error:
+            self._refuse(call, token, error)
+        self._write(call.upload_line(token, created.upload_id))
+        path = _UPLOAD_PATH.format(upload_id=created.upload_id, secret=created.secret)
+        return {
+            "upload_id": created.upload_id,
+            "url": f"{base_url}{path}",
+            "expires_at": created.expires_at.isoformat(),
+            "max_bytes": max_bytes,
+        }
+
+    def _create_upload(
+        self, call: _Call, token: TokenRecord
+    ) -> tuple[CreatedUpload, int]:
+        """Create an upload of the token, holding the snapshot in force in use.
+
+        Returns the upload and the largest file it takes.
+
+        Raises:
+            CallRefusedError: uploads are not open for the token's scope, the
+                call carries arguments, or the upload store cannot be read or
+                written.
+            UploadError: the token holds as many live uploads as the config
+                allows.
+        """
+        with self._live.use() as snapshot:
+            refusal = _uploads_refusal(snapshot, token.scope)
+            if refusal is not None:
+                raise CallRefusedError(refusal)
+            _check_arguments(UPLOAD_CREATE_INPUT_SCHEMA, call.arguments)
+            config = snapshot.config
+            with _upload_store():
+                created = self._uploads.create(
+                    token.name, token.scope, config.max_live_uploads
+                )
+            return created, config.max_upload_size
+
+    def _upload_delete_call(
+        self, call: _Call, token: TokenRecord
+    ) -> Mapping[str, object]:
+        """Delete an upload of the token, audit the call, and return the reply.
+
+        No snapshot is checked, so a token can always free its own uploads.
+
+        Raises:
+            CallRefusedError: the call is refused, or its audit line cannot be
+                written.
+        """
+        try:
+            upload_id = self._delete_upload(call, token)
+        except ProxyError as error:
+            self._refuse(call, token, error)
+        self._write(call.upload_line(token, upload_id))
+        return {"deleted": True}
+
+    def _delete_upload(self, call: _Call, token: TokenRecord) -> str:
+        """Delete the upload the call names, and return its ID.
+
+        Raises:
+            CallRefusedError: the arguments break the delete's schema, or the
+                upload store cannot be read or written.
+            UploadNotFoundError: no live upload of the token has the ID.
+        """
+        _check_arguments(UPLOAD_DELETE_INPUT_SCHEMA, call.arguments)
+        upload_id = cast("str", call.arguments["upload_id"])
+        with _upload_store():
+            self._uploads.delete(token.name, upload_id)
+        return upload_id
 
     def check_scopes(self, scope_name: str | None) -> list[dict[str, object]]:
         """Check scope_name, or every scope by name when None, and audit each.
@@ -346,43 +498,76 @@ class CallGateway:
             raise CallRefusedError(_UNAUTHENTICATED_REFUSAL)
         return record
 
-    def _run(self, call: _Call, scope_name: str) -> Outcome:
+    def _run(self, call: _Call, token: TokenRecord) -> Outcome:
         """Run call in a cage, holding the snapshot in force in use throughout.
 
-        The grant's provided credentials resolve before the cage takes its
-        slot, and their values go to the runner with the call.
+        Each upload the call names resolves to its file, then the grant's
+        provided credentials resolve, all before the cage takes its slot; the
+        file paths and the values go to the runner with the call.
 
         Raises:
             CallRefusedError: the scope is not defined in the config in force,
-                or the tool names no grant of it.
+                or the tool names no grant of it, or the upload store cannot
+                be read.
+            UploadNotFoundError: an upload the call names is not a filled,
+                live upload of the token.
             ProvisionError: a provided credential the grant names has no value
                 the call can use; no cage of the call has started.
             ProxyError: the runner refuses or fails the call.
         """
         with self._live.use() as snapshot:
-            scope = snapshot.config.scopes.get(scope_name)
+            scope = snapshot.config.scopes.get(token.scope)
             if scope is None:
-                raise CallRefusedError(_undefined_scope_refusal(scope_name))
-            plugin, _, action = call.tool.partition("_")
-            grant = scope.grants.get(f"{plugin}.{action}")
+                raise CallRefusedError(_undefined_scope_refusal(token.scope))
+            plugin, _, action_name = call.tool.partition("_")
+            grant = scope.grants.get(f"{plugin}.{action_name}")
             if grant is None:
                 raise CallRefusedError(
-                    f"tool {call.tool!r} is not granted to scope {scope_name!r}"
+                    f"tool {call.tool!r} is not granted to scope {token.scope!r}"
                 )
+            action = snapshot.manifests[plugin].tools[action_name]
+            uploads = self._resolve_uploads(token.name, action, call.arguments)
             provided = self._provided.resolve(snapshot, grant)
             return self._runner.run(
                 CageCall(
                     call_id=call.call_id,
                     image=snapshot.config.plugins[plugin],
-                    action=snapshot.manifests[plugin].tools[action],
+                    action=action,
                     grant=grant,
                     arguments=call.arguments,
                     network=cage_network(Allowlist.of(grant.domains, grant.cidrs)),
                     overflow_dir=snapshot.config.overflow_dir,
                     max_cages=snapshot.config.max_cages,
                     provided=provided,
+                    uploads=uploads,
                 )
             )
+
+    def _resolve_uploads(
+        self,
+        token_name: str,
+        action: CommandAction | ScriptAction,
+        arguments: Mapping[str, object],
+    ) -> dict[str, str]:
+        """Return the host path of each upload a script action's input names.
+
+        Only a string value resolves; any other is left to the input check,
+        which refuses it, since an upload input is a string property.
+
+        Raises:
+            CallRefusedError: the upload store cannot be read.
+            UploadNotFoundError: an upload is not a filled, live upload of the
+                token.
+        """
+        if not isinstance(action, ScriptAction):
+            return {}
+        paths: dict[str, str] = {}
+        with _upload_store():
+            for name in action.upload_inputs:
+                upload_id = arguments.get(name)
+                if isinstance(upload_id, str):
+                    paths[name] = str(self._uploads.resolve(token_name, upload_id))
+        return paths
 
     def _refuse(self, call: _Call, token: TokenRecord, error: ProxyError) -> NoReturn:
         """Audit call as refused with error's text, then raise that refusal.
@@ -481,29 +666,93 @@ def _undefined_scope_refusal(scope_name: str) -> str:
     return f"scope {scope_name!r} is not defined in the config in force"
 
 
+def _uploads_refusal(snapshot: Snapshot, scope_name: str) -> str | None:
+    """Return why uploads are not open for scope_name, or None when they are.
+
+    Uploads are open when the config has them on and the scope grants a
+    script action that names an upload input.
+    """
+    config = snapshot.config
+    if not config.uploads_enabled:
+        return _UPLOADS_OFF_REFUSAL
+    scope = config.scopes.get(scope_name)
+    if scope is None:
+        return _undefined_scope_refusal(scope_name)
+    for key in scope.grants:
+        plugin, action_name = key.split(".", 1)
+        action = snapshot.manifests[plugin].tools[action_name]
+        if isinstance(action, ScriptAction) and action.upload_inputs:
+            return None
+    return f"scope {scope_name!r} has no grant of an action that takes an upload input"
+
+
+def _check_arguments(
+    schema: Mapping[str, object], arguments: Mapping[str, object]
+) -> None:
+    """Check arguments against a core tool's input schema.
+
+    Raises:
+        CallRefusedError: arguments break the schema; one line per violation.
+    """
+    # The schema's object check accepts only a dict, not any Mapping.
+    violations = [
+        f"{error.json_path}: {error.message}"
+        for error in schema_validator(schema).iter_errors(dict(arguments))
+    ]
+    if violations:
+        raise CallRefusedError("\n".join(violations))
+
+
+@contextlib.contextmanager
+def _upload_store() -> Iterator[None]:
+    """Turn the upload store's sqlite3.Error or OSError into its fixed refusal."""
+    try:
+        yield
+    except (sqlite3.Error, OSError) as error:
+        raise CallRefusedError(_UPLOAD_STORE_REFUSAL) from error
+
+
 class ProxyTool(Tool):
     """A tool of the proxy; its run hands each call to the gateway."""
 
     _gateway: CallGateway = PrivateAttr()
 
     @classmethod
-    def of(cls, gateway: CallGateway, name: str, schema: Mapping[str, object]) -> Self:
+    def of(
+        cls,
+        gateway: CallGateway,
+        name: str,
+        schema: Mapping[str, object],
+        description: str | None = None,
+    ) -> Self:
         """Return the tool name, taking schema as its input, that calls gateway."""
-        tool = cls(name=name, parameters=dict(schema), output_schema=None)
+        tool = cls(
+            name=name,
+            description=description,
+            parameters=dict(schema),
+            output_schema=None,
+        )
         tool._gateway = gateway
         return tool
 
     async def run(self, arguments: dict[str, object]) -> ToolResult:
         """Run the call on a worker thread and return its reply as a result.
 
+        The request's headers and base URL are read here, on the event loop.
+
         Raises:
             ToolError: the proxy refuses the call; its text is REFUSAL_PREFIX
                 followed by the refusal.
         """
-        authorization = get_http_request().headers.get(_AUTHORIZATION_HEADER)
+        request = get_http_request()
+        authorization = request.headers.get(_AUTHORIZATION_HEADER)
         try:
             reply = await to_thread.run_sync(
-                self._gateway.call, authorization, self.name, arguments
+                self._gateway.call,
+                authorization,
+                self.name,
+                arguments,
+                str(request.base_url),
             )
         except CallRefusedError as error:
             raise ToolError(REFUSAL_PREFIX + str(error)) from error
@@ -535,7 +784,8 @@ class ScopedTools(Provider):
             self._gateway.list_tools, request.headers.get(_AUTHORIZATION_HEADER)
         )
         return [
-            ProxyTool.of(self._gateway, spec.name, spec.input_schema) for spec in specs
+            ProxyTool.of(self._gateway, spec.name, spec.input_schema, spec.description)
+            for spec in specs
         ]
 
     async def _get_tool(
@@ -622,6 +872,7 @@ class Instance:
         """
         tokens = TokenStore(state_dir / "tokens.sqlite3")
         credentials = CredentialStore(state_dir / "credentials")
+        uploads = UploadStore(state_dir, _utc_now)
         audit = AuditWriter(state_dir / "audit")
         build = snapshot_builder(config_path, credentials, client)
         with contextlib.ExitStack() as started:
@@ -643,6 +894,7 @@ class Instance:
                 provided,
                 SelfCheck(client, credentials, runner),
                 audit,
+                uploads,
                 _utc_now,
             )
             control = ControlServer(

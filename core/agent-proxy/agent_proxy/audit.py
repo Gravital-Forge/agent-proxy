@@ -44,6 +44,7 @@ class AuditRecord:
     truncated: bool
     refusal: str | None
     credential: str | None = None
+    upload: Mapping[str, object] | None = None
 
 
 class AuditWriter:
@@ -232,6 +233,7 @@ def _render_line(record: AuditRecord) -> str:
             else _capped(record.refusal, REFUSAL_CAP_CHARACTERS)
         ),
         "credential": record.credential,
+        "upload": None if record.upload is None else dict(record.upload),
     }
     return _compact_json(fields)
 

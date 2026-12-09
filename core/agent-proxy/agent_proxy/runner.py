@@ -84,6 +84,7 @@ VERIFIER_IMAGE = verifier_image(os.environ)
 VERIFIER_MOUNT = "/.agent-proxy"
 VERIFIER_PATH = f"{VERIFIER_MOUNT}/verify"
 VERIFIER_REFUSED_EXIT = 125
+UPLOADS_MOUNT = "/run/agent-proxy/uploads"
 _VERIFIER_LINE_BYTES = 4096
 _NONCE_BYTES = 16
 _DIRECTORY_FLAGS = os.O_PATH | os.O_DIRECTORY
@@ -92,6 +93,7 @@ _STDIN_ATTACH_PARAMS: Mapping[str, int] = types.MappingProxyType(
 )
 _PROVIDER_STDIN = b"{}"
 _NO_PROVIDED_VALUES: Mapping[str, str] = types.MappingProxyType({})
+_NO_UPLOADS: Mapping[str, str] = types.MappingProxyType({})
 
 
 class RunnerError(ProxyError):
@@ -518,7 +520,8 @@ class CageCall:
     """One action call, and what the instance's config gives it.
 
     provided maps each provided credential's name to the value resolved for
-    this call.
+    this call. uploads maps each upload input the call names to the host path
+    of its upload's file.
     """
 
     call_id: str
@@ -530,6 +533,7 @@ class CageCall:
     overflow_dir: str
     max_cages: int
     provided: Mapping[str, str] = _NO_PROVIDED_VALUES
+    uploads: Mapping[str, str] = _NO_UPLOADS
 
 
 @dataclass(frozen=True)
@@ -677,7 +681,7 @@ def _set_up(call: CageCall, store: CredentialStore, held: ExitStack) -> _CageSet
     """
     if re.fullmatch(CALL_ID_PATTERN, call.call_id) is None:
         raise InputError(f"call ID {call.call_id!r} does not match {CALL_ID_PATTERN!r}")
-    entrypoint, stdin = _entrypoint_and_stdin(call.action, call.arguments)
+    entrypoint, stdin = _entrypoint_and_stdin(call.action, call.arguments, call.uploads)
     roots = hold_roots(call.grant.roots, held)
     credentials = call.grant.credentials
     return _CageSetup(
@@ -690,18 +694,23 @@ def _set_up(call: CageCall, store: CredentialStore, held: ExitStack) -> _CageSet
             **cage_environment(credentials, store, call.provided),
             **call.grant.env,
         },
-        mounts=cage_mounts(call.grant.roots, credentials, store),
+        mounts=[
+            *cage_mounts(call.grant.roots, credentials, store),
+            *_upload_mounts(call.uploads),
+        ],
     )
 
 
 def _entrypoint_and_stdin(
     action: CommandAction | ScriptAction | ProviderAction,
     arguments: Mapping[str, object],
+    uploads: Mapping[str, str],
 ) -> tuple[tuple[str, ...], bytes | None]:
     """Return what the action runs and what it reads on stdin, if anything.
 
     A provider has no input schema, so its arguments are neither checked nor
-    sent.
+    sent. A script reads each upload input's mount path in place of the ID
+    the schema checked.
 
     Raises:
         InputError: a command or script action's input is refused.
@@ -711,7 +720,23 @@ def _entrypoint_and_stdin(
     validate_input(action, arguments)
     if isinstance(action, CommandAction):
         return form_argv(action, arguments), None
-    return (action.executable,), script_stdin(arguments)
+    mounted = {name: _upload_target(name) for name in uploads}
+    return (action.executable,), script_stdin({**arguments, **mounted})
+
+
+def _upload_target(input_name: str) -> str:
+    """Return the path in the cage where the upload of input_name is mounted."""
+    return f"{UPLOADS_MOUNT}/{input_name}"
+
+
+def _upload_mounts(uploads: Mapping[str, str]) -> list[docker.types.Mount]:
+    """Return a read-only bind mount of each upload's host file at its target."""
+    return [
+        docker.types.Mount(
+            target=_upload_target(name), source=source, type="bind", read_only=True
+        )
+        for name, source in uploads.items()
+    ]
 
 
 def _create(client: DockerClient, call: CageCall, setup: _CageSetup) -> Container:

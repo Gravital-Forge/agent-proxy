@@ -24,12 +24,21 @@ from agent_proxy.audit import AuditError, AuditRecord, AuditWriter
 from agent_proxy.auth import TokenStore
 from agent_proxy.config import InstanceConfig
 from agent_proxy.errors import ProxyError
-from agent_proxy.mcp import REFUSAL_PREFIX, CallGateway, build_app
+from agent_proxy.mcp import (
+    REFUSAL_PREFIX,
+    UPLOAD_CREATE_DESCRIPTION,
+    UPLOAD_CREATE_TOOL,
+    UPLOAD_DELETE_DESCRIPTION,
+    UPLOAD_DELETE_TOOL,
+    CallGateway,
+    build_app,
+)
 from agent_proxy.plugins import Manifest, parse_manifest
 from agent_proxy.providers import ProvidedCredentials
 from agent_proxy.reload import LiveConfig, Snapshot
 from agent_proxy.runner import CageCall, CageTimeoutError, InputError, Outcome
 from agent_proxy.selfcheck import SELF_CHECK_TOOL, CheckEntry, CheckReport
+from agent_proxy.uploads import UploadStore
 
 WAIT_SECONDS = 10
 AGENT_TREE = "/srv/agents/alpha"
@@ -73,6 +82,15 @@ INSPECT_ACTION = {
     "executable": "/plugin/inspect",
     "output_schema": {"type": "object"},
 }
+ATTACH_ACTION = {
+    "kind": "script",
+    "input_schema": {"type": "object", "properties": {"file": {"type": "string"}}},
+    "credentials": [],
+    "timeout": "10s",
+    "executable": "/plugin/attach",
+    "output_schema": {"type": "object"},
+    "upload_inputs": ["file"],
+}
 
 
 def _manifest(actions: dict[str, object]) -> Manifest:
@@ -88,10 +106,12 @@ CONFIG = InstanceConfig.model_validate(
         "agent_tree": AGENT_TREE,
         "overflow_dir": f"{AGENT_TREE}/overflow",
         "max_cages": 2,
+        "uploads_enabled": True,
         "plugins": {"tools": TOOLS_IMAGE, "other": OTHER_IMAGE},
         "scopes": {
             "dev": {"grants": {"tools.echo": _grant(), "tools.inspect": _grant()}},
             "ops": {"grants": {"other.status": _grant()}},
+            "media": {"grants": {"other.attach": _grant()}},
         },
     }
 )
@@ -100,7 +120,7 @@ SNAPSHOT = Snapshot(
     manifests=MappingProxyType(
         {
             "tools": _manifest({"echo": ECHO_ACTION, "inspect": INSPECT_ACTION}),
-            "other": _manifest({"status": ECHO_ACTION}),
+            "other": _manifest({"status": ECHO_ACTION, "attach": ATTACH_ACTION}),
         }
     ),
     warnings=(),
@@ -176,6 +196,7 @@ class Served:
     dev_token: str
     ops_token: str
     retired_token: str
+    media_token: str
     tokens_path: Path
     audit: AuditWriter
 
@@ -215,12 +236,14 @@ def served(tmp_path: Path) -> Iterator[Served]:
         ProvidedCredentials(runner, audit, lambda: datetime.now(UTC)),
         FakeSelfCheck(),
         audit,
+        UploadStore(tmp_path, lambda: datetime.now(UTC)),
         lambda: datetime.now(UTC),
     )
     tokens = {
         "dev": store.mint("dev-bot", "dev", None),
         "ops": store.mint("ops-bot", "ops", None),
         "retired": store.mint("old-bot", "retired", None),
+        "media": store.mint("media-bot", "media", None),
     }
     with _serving(build_app(gateway)) as url:
         yield Served(
@@ -229,6 +252,7 @@ def served(tmp_path: Path) -> Iterator[Served]:
             tokens["dev"],
             tokens["ops"],
             tokens["retired"],
+            tokens["media"],
             tokens_path,
             audit,
         )
@@ -438,6 +462,40 @@ def test_a_normal_result_carries_the_outcome_as_structured_content_and_text(
     assert text.text == _compact(ECHO_OUTCOME.content)
     [cage_call] = served.runner.calls
     assert cage_call.arguments == {"text": "hello"}
+
+
+def _descriptions(url: str, token: str) -> dict[str, str | None]:
+    """Return each listed tool's description by tool name."""
+
+    async def listing() -> dict[str, str | None]:
+        async with Client(StreamableHttpTransport(url, auth=token)) as client:
+            return {tool.name: tool.description for tool in await client.list_tools()}
+
+    return asyncio.run(listing())
+
+
+def test_the_upload_tools_reach_the_client_with_their_descriptions(
+    served: Served,
+) -> None:
+    """Only the two upload tools carry a description."""
+    assert _descriptions(served.url, served.media_token) == {
+        SELF_CHECK_TOOL: None,
+        UPLOAD_CREATE_TOOL: UPLOAD_CREATE_DESCRIPTION,
+        UPLOAD_DELETE_TOOL: UPLOAD_DELETE_DESCRIPTION,
+        "other_attach": None,
+    }
+
+
+def test_create_s_url_starts_with_the_address_the_client_reached(
+    served: Served,
+) -> None:
+    """The upload URL is built from the MCP request's own base URL."""
+    result = _call(served.url, served.media_token, UPLOAD_CREATE_TOOL, {})
+
+    content = result.structured_content
+    assert content is not None
+    base_url = served.url.removesuffix("mcp")
+    assert content["url"].startswith(f"{base_url}uploads/{content['upload_id']}/")
 
 
 def test_no_log_output_carries_a_token(
