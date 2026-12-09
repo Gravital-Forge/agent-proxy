@@ -86,7 +86,9 @@ def load(environ: Mapping[str, str]) -> Settings:
         for entry in recipients
         if entry.startswith(DOMAIN_ENTRY_PREFIX)
     ]
-    addresses = [entry for entry in recipients if not entry.startswith("*")]
+    addresses = [
+        entry for entry in recipients if not entry.startswith(DOMAIN_ENTRY_PREFIX)
+    ]
     return Settings(
         inboxes=frozenset(entry.lower() for entry in inboxes),
         recipient_addresses=frozenset(entry.lower() for entry in addresses),
