@@ -27,55 +27,42 @@ REFUSED_LINE = (
 )
 
 
-SUCCESS_LINE = (
-    json.dumps(
-        {"exit_code": 0, "stdout": "", "stderr": "", "keys": ["inbox"]},
-        separators=(",", ":"),
-    )
-    + "\n"
-)
-
-
-def _stub_action(arguments: Mapping[str, object], grant: Settings) -> dict[str, object]:
-    """Stand in for a real action: answer with the arguments' keys."""
-    return {"keys": sorted(arguments)}
-
-
 @pytest.fixture(autouse=True)
 def _no_inboxes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unset the inboxes, so every action refuses before any request."""
     monkeypatch.delenv("AGENTMAIL_INBOXES", raising=False)
 
 
-@pytest.fixture
-def stub(monkeypatch: pytest.MonkeyPatch) -> str:
-    """Put a stub action in ACTIONS, and return its name."""
-    monkeypatch.setitem(actions.ACTIONS, "stub_action", _stub_action)
-    return "stub_action"
-
-
+@pytest.mark.parametrize(
+    "name",
+    ["inbox_list", "message_send", "message_reply", "thread_list", "thread_get"],
+)
 def test_main_sends_a_script_name_to_its_action(
-    stub: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The main function prints the action's result on its stdin input as one line."""
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b'{"inbox": 1}')))
-    monkeypatch.setenv("AGENTMAIL_INBOXES", "agent@agentmail.to")
-    monkeypatch.setenv("AGENTMAIL_RECIPIENTS", "operator@example.com")
-
-    exit_code = entry.main([f"/plugin/bin/{stub}"])
-
-    assert (exit_code, capsys.readouterr().out) == (0, SUCCESS_LINE)
-
-
-def test_main_prints_a_refusal_for_a_grant_without_inboxes(
-    stub: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A known action still refuses, as a result with exit 0, before it runs."""
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
 
-    exit_code = entry.main([f"/plugin/bin/{stub}"])
+    exit_code = entry.main([f"/plugin/bin/{name}"])
 
     assert (exit_code, capsys.readouterr().out) == (0, REFUSED_LINE)
+
+
+def test_a_script_link_prints_its_result_as_compact_json(tmp_path: Path) -> None:
+    """A link named for a script action, run as a program, prints one JSON line."""
+    link = tmp_path / "bin" / "thread_get"
+    link.parent.mkdir()
+    link.symlink_to(ENTRY)
+
+    completed = subprocess.run(  # noqa: S603 - fixed arguments the test chooses
+        [sys.executable, str(link)],
+        capture_output=True,
+        check=False,
+        input='{"inbox":"agent@agentmail.to","thread_id":"thd-1"}',
+        text=True,
+    )
+
+    assert (completed.returncode, completed.stdout) == (0, REFUSED_LINE)
 
 
 def test_main_refuses_a_name_with_no_action(

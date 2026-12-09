@@ -1,0 +1,241 @@
+{
+  "actions": {
+    "inbox_list": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "AGENTMAIL_API_KEY"}],
+      "timeout": "1m",
+      "executable": "/plugin/bin/inbox_list",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "inboxes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "inbox_id": {"type": "string"},
+                "email": {"type": "string"},
+                "display_name": {"type": "string"}
+              },
+              "required": ["inbox_id"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
+    "message_send": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "inbox": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+            "maxLength": 254
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+              "maxLength": 254
+            },
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+              "maxLength": 254
+            },
+            "maxItems": 50
+          },
+          "bcc": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+              "maxLength": 254
+            },
+            "maxItems": 50
+          },
+          "subject": {"type": "string", "maxLength": 998},
+          "text": {"type": "string", "minLength": 1, "maxLength": 100000},
+          "html": {"type": "string", "maxLength": 200000}
+        },
+        "required": ["inbox", "subject", "text", "to"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "AGENTMAIL_API_KEY"}],
+      "timeout": "1m",
+      "executable": "/plugin/bin/message_send",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "message_id": {"type": "string"},
+          "thread_id": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
+    "message_reply": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "inbox": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+            "maxLength": 254
+          },
+          "message_id": {"type": "string", "minLength": 1, "maxLength": 512},
+          "text": {"type": "string", "minLength": 1, "maxLength": 100000},
+          "html": {"type": "string", "maxLength": 200000}
+        },
+        "required": ["inbox", "message_id", "text"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "AGENTMAIL_API_KEY"}],
+      "timeout": "1m",
+      "executable": "/plugin/bin/message_reply",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "message_id": {"type": "string"},
+          "thread_id": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
+    "thread_list": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "inbox": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+            "maxLength": 254
+          },
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+          "page_token": {"type": "string", "minLength": 1, "maxLength": 2048},
+          "labels": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 256},
+            "maxItems": 20
+          }
+        },
+        "required": ["inbox"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "AGENTMAIL_API_KEY"}],
+      "timeout": "1m",
+      "executable": "/plugin/bin/thread_list",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "threads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "thread_id": {"type": "string"},
+                "subject": {"type": "string"},
+                "preview": {"type": "string"},
+                "last_message_id": {"type": "string"},
+                "timestamp": {"type": "string"},
+                "senders": {"type": "array", "items": {"type": "string"}},
+                "recipients": {"type": "array", "items": {"type": "string"}},
+                "labels": {"type": "array", "items": {"type": "string"}},
+                "message_count": {"type": "integer"}
+              },
+              "required": ["thread_id"],
+              "additionalProperties": false
+            }
+          },
+          "next_page_token": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
+    "thread_get": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "inbox": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+            "maxLength": 254
+          },
+          "thread_id": {"type": "string", "minLength": 1, "maxLength": 512},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+          "page_token": {"type": "string", "minLength": 1, "maxLength": 2048}
+        },
+        "required": ["inbox", "thread_id"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "AGENTMAIL_API_KEY"}],
+      "timeout": "1m",
+      "executable": "/plugin/bin/thread_get",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "thread_id": {"type": "string"},
+          "subject": {"type": "string"},
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message_id": {"type": "string"},
+                "from": {"type": "string"},
+                "subject": {"type": "string"},
+                "timestamp": {"type": "string"},
+                "text": {"type": "string"},
+                "extracted_text": {"type": "string"},
+                "to": {"type": "array", "items": {"type": "string"}},
+                "cc": {"type": "array", "items": {"type": "string"}},
+                "labels": {"type": "array", "items": {"type": "string"}},
+                "truncated": {"type": "boolean"}
+              },
+              "required": ["message_id"],
+              "additionalProperties": false
+            }
+          },
+          "next_page_token": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
