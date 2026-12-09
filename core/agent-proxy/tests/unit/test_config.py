@@ -154,6 +154,133 @@ def test_load_config_accepts_a_cage_cap_of_one(tmp_path: Path) -> None:
     assert _load(tmp_path, _config(max_cages=1)).max_cages == 1
 
 
+def test_load_config_defaults_the_upload_fields(tmp_path: Path) -> None:
+    """A config without upload fields loads with uploads off and the default limits."""
+    config = _load(tmp_path, _config())
+
+    assert config.uploads_enabled is False
+    assert config.max_upload_size == 25 * 2**20
+    assert config.max_live_uploads == 20
+
+
+def test_load_config_reads_the_upload_fields(tmp_path: Path) -> None:
+    """Each upload field loads as the file states it, the size in bytes."""
+    config = _load(
+        tmp_path,
+        _config(uploads_enabled=True, max_upload_size="2g", max_live_uploads=3),
+    )
+
+    assert config.uploads_enabled is True
+    assert config.max_upload_size == 2 * 2**30
+    assert config.max_live_uploads == 3
+
+
+@pytest.mark.parametrize(
+    ("size", "expected_bytes"),
+    [
+        pytest.param("1m", 2**20, id="smallest"),
+        pytest.param("25m", 25 * 2**20, id="mib"),
+        pytest.param("1g", 2**30, id="gib"),
+    ],
+)
+def test_load_config_reads_max_upload_size_in_bytes_with_no_floor(
+    tmp_path: Path, size: str, expected_bytes: int
+) -> None:
+    """max_upload_size counts MiB for 'm' and GiB for 'g', and has no floor."""
+    assert _load(tmp_path, _config(max_upload_size=size)).max_upload_size == (
+        expected_bytes
+    )
+
+
+def test_load_config_accepts_one_live_upload(tmp_path: Path) -> None:
+    """The smallest max_live_uploads allows is 1."""
+    assert _load(tmp_path, _config(max_live_uploads=1)).max_live_uploads == 1
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        pytest.param("0m", id="zero"),
+        pytest.param("08m", id="leading-zero"),
+        pytest.param("8M", id="upper-case-unit"),
+        pytest.param("8mb", id="two-letter-unit"),
+        pytest.param("8k", id="kib-unit"),
+        pytest.param("8", id="no-unit"),
+        pytest.param("1.5g", id="fraction"),
+        pytest.param(" 8m", id="leading-space"),
+        pytest.param("1" * 5000 + "g", id="past-the-int-digit-limit"),
+        pytest.param(8, id="integer"),
+        pytest.param(None, id="null"),
+    ],
+)
+def test_load_config_refuses_a_bad_max_upload_size_naming_the_form(
+    tmp_path: Path, size: object
+) -> None:
+    """A max_upload_size off the form fails the load with one message."""
+    error = _refusal(tmp_path, _config(max_upload_size=size))
+
+    assert len(error.errors) == 1
+    assert "max_upload_size: max_upload_size must match " in error.errors[0]
+    assert repr(r"^[1-9][0-9]*[mg]$") in error.errors[0]
+
+
+def test_load_config_names_a_refused_max_upload_size_once(tmp_path: Path) -> None:
+    """The refusal of a max_upload_size is the field, the form, and the value."""
+    error = _refusal(tmp_path, _config(max_upload_size="8k"))
+
+    assert error.errors == (
+        f"config file {str(tmp_path / 'config.yaml')!r}: "
+        "max_upload_size: max_upload_size must match '^[1-9][0-9]*[mg]$', "
+        "a count of MiB or GiB such as '25m', got '8k'",
+    )
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        pytest.param(
+            _config(uploads_enabled="true"),
+            "uploads_enabled: Input should be a valid boolean, got 'true'",
+            id="uploads-enabled-string",
+        ),
+        pytest.param(
+            _config(uploads_enabled=1),
+            "uploads_enabled: Input should be a valid boolean, got 1",
+            id="uploads-enabled-integer",
+        ),
+        pytest.param(
+            _config(max_live_uploads=0),
+            "max_live_uploads: Input should be greater than or equal to 1, got 0",
+            id="max-live-uploads-zero",
+        ),
+        pytest.param(
+            _config(max_live_uploads=True),
+            "max_live_uploads: Input should be a valid integer, got True",
+            id="max-live-uploads-boolean",
+        ),
+        pytest.param(
+            _config(max_live_uploads=2.0),
+            "max_live_uploads: Input should be a valid integer, got 2.0",
+            id="max-live-uploads-float",
+        ),
+        pytest.param(
+            _config(max_live_uploads="2"),
+            "max_live_uploads: Input should be a valid integer, got '2'",
+            id="max-live-uploads-string",
+        ),
+    ],
+)
+def test_load_config_refuses_a_bad_uploads_flag_or_live_limit(
+    tmp_path: Path, document: object, expected: str
+) -> None:
+    """Each bad uploads_enabled or max_live_uploads is one failure at its field."""
+    error = _refusal(tmp_path, document)
+
+    assert error.errors == (
+        f"config file {str(tmp_path / 'config.yaml')!r}: {expected}",
+    )
+
+
 def test_load_config_accepts_a_credential_outside_any_store(tmp_path: Path) -> None:
     """A grant may name any credential; the config load consults no store."""
     config = _load(tmp_path, _with_grant(credentials={"npm-token": {"env": "NPM"}}))

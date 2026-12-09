@@ -109,6 +109,11 @@ def _echo_input(**properties: object) -> dict[str, object]:
     return ECHO_INPUT_SCHEMA | {"properties": ECHO_PROPERTIES | properties}
 
 
+def _file_input(**properties: object) -> dict[str, object]:
+    """Return an input schema whose properties are file and any others given."""
+    return {"type": "object", "properties": {"file": {"type": "string"}} | properties}
+
+
 def _passthrough_command(**overrides: object) -> dict[str, object]:
     """Return a valid command action that declares pass-through args."""
     passthrough: dict[str, object] = {
@@ -161,6 +166,17 @@ def test_schema_is_a_valid_draft_2020_12_schema() -> None:
         (("$defs", "timeout", "pattern"), DURATION_PATTERN),
         (("$defs", "credential", "properties", "env", "pattern"), ENV_NAME_PATTERN),
         (("$defs", "parameter", "properties", "flag", "pattern"), FLAG_PATTERN),
+        (
+            (
+                "$defs",
+                "script_action",
+                "properties",
+                "upload_inputs",
+                "items",
+                "pattern",
+            ),
+            ACTION_NAME_PATTERN,
+        ),
     ],
 )
 def test_schema_repeats_each_shared_pattern_exactly(
@@ -214,9 +230,32 @@ def test_parse_manifest_returns_each_action_as_a_typed_object() -> None:
                 timeout=timedelta(minutes=5),
                 executable="/usr/local/bin/report",
                 output_schema=REPORT_OUTPUT_SCHEMA,
+                upload_inputs=(),
             ),
         }
     )
+
+
+def test_parse_manifest_returns_a_script_action_s_upload_inputs_in_order() -> None:
+    """A script action's upload_inputs parse to a tuple in the manifest's order."""
+    action = _script(
+        input_schema=_file_input(figure={"type": "string"}),
+        upload_inputs=["figure", "file"],
+    )
+
+    manifest = parse_manifest(_encode({"actions": {"report": action}}))
+
+    parsed = manifest.actions["report"]
+    assert isinstance(parsed, ScriptAction)
+    assert parsed.upload_inputs == ("figure", "file")
+
+
+def test_parse_manifest_defaults_upload_inputs_to_an_empty_tuple() -> None:
+    """A script action that omits upload_inputs parses with an empty tuple."""
+    parsed = parse_manifest(_encode(_report())).actions["report"]
+
+    assert isinstance(parsed, ScriptAction)
+    assert parsed.upload_inputs == ()
 
 
 def test_parse_manifest_returns_a_provider_action_as_a_typed_object() -> None:
@@ -554,6 +593,52 @@ SCHEMA_RULE_CASES = [
             ("passthrough_args", False),
         )
     ),
+    *(
+        pytest.param(
+            maker(upload_inputs=["file"]),
+            f"{at}: Additional properties are not allowed"
+            " ('upload_inputs' was unexpected)",
+            id=f"{kind}-forbids-upload-inputs",
+        )
+        for kind, maker, at in (
+            ("command", _echo, ECHO),
+            ("provider", _issue, ISSUE),
+        )
+    ),
+    pytest.param(
+        _report(upload_inputs="file"),
+        f"{REPORT}.upload_inputs: 'file' is not of type 'array'",
+        id="upload-inputs-type",
+    ),
+    pytest.param(
+        _report(upload_inputs=[]),
+        f"{REPORT}.upload_inputs: [] should be non-empty",
+        id="upload-inputs-empty",
+    ),
+    pytest.param(
+        _report(upload_inputs=["file", "file"]),
+        f"{REPORT}.upload_inputs: ['file', 'file'] has non-unique elements",
+        id="upload-inputs-duplicate",
+    ),
+    pytest.param(
+        _report(upload_inputs=[5]),
+        f"{REPORT}.upload_inputs[0]: 5 is not of type 'string'",
+        id="upload-inputs-item-type",
+    ),
+    *(
+        pytest.param(
+            _report(upload_inputs=[name]),
+            f"{REPORT}.upload_inputs[0]: {name!r} does not match"
+            f" {ACTION_NAME_PATTERN!r}",
+            id=f"upload-input-{label}",
+        )
+        for label, name in (
+            ("upper-case", "File"),
+            ("leading-digit", "1file"),
+            ("hyphen", "my-file"),
+            ("empty", ""),
+        )
+    ),
 ]
 
 
@@ -676,6 +761,68 @@ RULE_CASES = [
         f"{REPORT}.output_schema.properties.score.type:"
         " 'strin' is not valid under any of the given schemas",
         id="output-schema-invalid",
+    ),
+    pytest.param(
+        _report(
+            input_schema=_file_input(file=True),
+            upload_inputs=["file"],
+        ),
+        f"{REPORT}.upload_inputs[0]: an upload input's property must set type to"
+        " 'string', got True",
+        id="upload-input-boolean-schema",
+    ),
+    pytest.param(
+        _report(
+            input_schema=_file_input(file={"type": "integer"}),
+            upload_inputs=["file"],
+        ),
+        f"{REPORT}.upload_inputs[0]: an upload input's property must set type to"
+        " 'string', got {'type': 'integer'}",
+        id="upload-input-integer-type",
+    ),
+    pytest.param(
+        _report(
+            input_schema=_file_input(file={"type": ["string", "null"]}),
+            upload_inputs=["file"],
+        ),
+        f"{REPORT}.upload_inputs[0]: an upload input's property must set type to"
+        " 'string', got {'type': ['string', 'null']}",
+        id="upload-input-type-list",
+    ),
+    pytest.param(
+        _report(input_schema=_file_input(file={}), upload_inputs=["file"]),
+        f"{REPORT}.upload_inputs[0]: an upload input's property must set type to"
+        " 'string', got {}",
+        id="upload-input-no-type",
+    ),
+    pytest.param(
+        _report(input_schema=_file_input(), upload_inputs=["file", "other"]),
+        f"{REPORT}.upload_inputs[1]: upload input must be a property of"
+        " input_schema, got 'other'",
+        id="upload-input-not-a-property",
+    ),
+    pytest.param(
+        _report(input_schema={"type": "object"}, upload_inputs=["file"]),
+        f"{REPORT}.upload_inputs[0]: upload input must be a property of"
+        " input_schema, got 'file'",
+        id="upload-input-no-properties",
+    ),
+    pytest.param(
+        _report(
+            input_schema=_file_input(**{"file\n": {"type": "string"}}),
+            upload_inputs=["file\n"],
+        ),
+        f"{REPORT}.upload_inputs[0]: upload input must match"
+        f" {ACTION_NAME_PATTERN!r}, got 'file\\n'",
+        id="upload-input-trailing-newline",
+    ),
+    pytest.param(
+        _report(
+            input_schema={"type": "object", "required": "file"},
+            upload_inputs=["file"],
+        ),
+        f"{REPORT}.input_schema.required: 'file' is not of type 'array'",
+        id="upload-input-with-invalid-input-schema",
     ),
     pytest.param(
         _echo(input_schema=ECHO_INPUT_SCHEMA | {"additionalProperties": True}),

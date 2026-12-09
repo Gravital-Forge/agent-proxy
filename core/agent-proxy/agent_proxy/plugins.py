@@ -127,6 +127,7 @@ class ScriptAction:
     timeout: timedelta
     executable: str
     output_schema: Mapping[str, object]
+    upload_inputs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,7 @@ class _ScriptDoc(TypedDict):
     timeout: str
     executable: str
     output_schema: dict[str, object]
+    upload_inputs: NotRequired[list[str]]
 
 
 class _ProviderDoc(TypedDict):
@@ -324,10 +326,37 @@ def _tool_failures(where: str, action: _CommandDoc | _ScriptDoc) -> Iterator[str
         yield from _embedded_schema_failures(
             f"{where}.output_schema", action["output_schema"]
         )
-    elif not input_schema_failures:
-        # The command rules read the input schema's properties, which only a
-        # valid schema is sure to hold as a mapping of schemas.
+    # The rules below read the input schema's properties, which only a valid
+    # schema is sure to hold as a mapping of schemas.
+    if input_schema_failures:
+        return
+    if action["kind"] == "script":
+        yield from _upload_input_failures(where, action)
+    else:
         yield from _command_failures(where, action)
+
+
+def _upload_input_failures(where: str, action: _ScriptDoc) -> Iterator[str]:
+    properties = cast(
+        Mapping[str, object], action["input_schema"].get("properties", {})
+    )
+    for index, name in enumerate(action.get("upload_inputs", [])):
+        at = f"{where}.upload_inputs[{index}]"
+        # The schema's pattern ends in `$`, which also admits a trailing newline.
+        if re.fullmatch(ACTION_NAME_PATTERN, name) is None:
+            yield (
+                f"{at}: upload input must match {ACTION_NAME_PATTERN!r}, got {name!r}"
+            )
+            continue
+        if name not in properties:
+            yield f"{at}: upload input must be a property of input_schema, got {name!r}"
+            continue
+        schema = properties[name]
+        if not (isinstance(schema, dict) and schema.get("type") == "string"):
+            yield (
+                f"{at}: an upload input's property must set type to 'string', "
+                f"got {schema!r}"
+            )
 
 
 def _credential_failures(
@@ -582,6 +611,7 @@ def _to_action(
         timeout=timeout,
         executable=document["executable"],
         output_schema=document["output_schema"],
+        upload_inputs=tuple(document.get("upload_inputs", ())),
     )
 
 
