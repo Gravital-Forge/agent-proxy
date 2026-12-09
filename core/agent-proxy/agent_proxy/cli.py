@@ -1,6 +1,7 @@
 """The agent-proxy command: token, credential, audit, manifest, reload, check, serve."""
 
 import argparse
+import logging
 import os
 import re
 import sys
@@ -17,7 +18,7 @@ from agent_proxy.auth import TokenStore
 from agent_proxy.config import ConfigError, load_config, parse_duration
 from agent_proxy.credentials import CredentialStore, unset_warnings
 from agent_proxy.errors import ProxyError
-from agent_proxy.mcp import Instance, _Server
+from agent_proxy.mcp import Instance, UploadSecretRedactor, _Server
 from agent_proxy.plugins import ManifestError, check_image
 from agent_proxy.reload import CONTROL_SOCKET_NAME, request_check, request_reload
 
@@ -320,11 +321,16 @@ def _check(args: argparse.Namespace) -> None:
 
 def _serve(args: argparse.Namespace) -> None:
     instance = Instance.start(_state_dir(), _config_path(), _docker_client())
+    access_log = logging.getLogger("uvicorn.access")
+    redactor = UploadSecretRedactor()
     try:
         _report_removed_cages(instance.removed_cages)
         _report_warnings(instance.warnings)
-        _Server(uvicorn.Config(instance.app, host=args.host, port=args.port)).run()
+        config = uvicorn.Config(instance.app, host=args.host, port=args.port)
+        access_log.addFilter(redactor)
+        _Server(config).run()
     finally:
+        access_log.removeFilter(redactor)
         instance.close()
 
 

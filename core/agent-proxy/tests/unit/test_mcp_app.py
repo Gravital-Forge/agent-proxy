@@ -41,6 +41,7 @@ from agent_proxy.mcp import (
     CallGateway,
     PutRefusedError,
     UploadPut,
+    UploadSecretRedactor,
     build_app,
 )
 from agent_proxy.plugins import Manifest, parse_manifest
@@ -1230,3 +1231,50 @@ def test_a_put_whose_upload_expires_as_its_secret_verifies_answers_404(
     [line] = _put_lines(served)
     assert _pinned(line) == _tokenless_line(PUT_NOT_FOUND)
     assert _parts(served) == []
+
+
+def _access_line(path: str) -> str:
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:50000", "PUT", path, "1.1", 201),
+        None,
+    )
+    assert UploadSecretRedactor().filter(record) is True
+    return record.getMessage()
+
+
+def test_an_access_line_of_an_upload_path_shows_its_id_and_not_its_secret() -> None:
+    """The secret is replaced by [redacted]; the rest of the line is unchanged."""
+    upload_id = "upl_" + "a" * 22
+    secret = "s3cret_-" + "b" * 35
+
+    line = _access_line(f"/uploads/{upload_id}/{secret}")
+
+    assert secret not in line
+    assert line == (
+        f'127.0.0.1:50000 - "PUT /uploads/{upload_id}/[redacted] HTTP/1.1" 201'
+    )
+
+
+def test_an_access_line_of_an_upload_path_with_a_query_keeps_the_query() -> None:
+    """Only the secret segment changes when the path carries a query string."""
+    line = _access_line("/uploads/upl_x/hunter2?a=1")
+
+    assert "hunter2" not in line
+    assert "/uploads/upl_x/[redacted]?a=1 " in line
+
+
+def test_an_access_line_of_the_mcp_path_is_unchanged() -> None:
+    """A path that is not the upload route passes through as is."""
+    assert _access_line("/mcp") == '127.0.0.1:50000 - "PUT /mcp HTTP/1.1" 201'
+
+
+def test_an_access_line_of_a_path_that_ends_in_the_upload_route_is_unchanged() -> None:
+    """The redaction matches the route from the start of the path."""
+    path = "/other/uploads/upl_x/hunter2"
+
+    assert path in _access_line(path)
