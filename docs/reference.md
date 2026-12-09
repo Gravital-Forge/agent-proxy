@@ -371,10 +371,10 @@ A failed check is an entry whose `ok` is false, in a normal result. It is not a 
 ### The upload tools
 
 A token lists the two upload tools, `agent-proxy_upload_create` and `agent-proxy_upload_delete`,
-when uploads are open for its scope: the config in force sets `uploads_enabled`, and the scope
-grants a script action whose manifest names an upload input. Each tool carries an MCP description
-that tells the agent how to use it. [Uploads](architecture.md#uploads) gives the flow, and
-[Audit](architecture.md#audit) gives each tool's audit line.
+when uploads are open for its scope, as [Ownership and limits](architecture.md#ownership-and-limits)
+gives. Each tool carries an MCP description that tells the agent how to use it.
+[Uploads](architecture.md#uploads) gives the flow, and [Audit](architecture.md#audit) gives each
+tool's audit line.
 
 `agent-proxy_upload_create` takes no input: its input schema is an object that allows no property.
 It creates an upload under the calling token, and returns one object:

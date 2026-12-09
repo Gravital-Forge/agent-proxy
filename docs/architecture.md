@@ -437,9 +437,9 @@ method, shows the upload ID and the literal `[redacted]` in place of the secret
 ### Ownership and limits
 
 Each upload belongs to the token that created it, by the token's name, and its record also keeps the
-token's scope at creation. Only that token can pass the upload to an action or delete it. An unknown
-ID and another token's ID give the same refusal, so a token learns nothing of another token's
-uploads.
+token's scope at creation. Only a token of that name can pass the upload to an action or delete it,
+so a token revoked and minted again under its name keeps its live uploads. An unknown ID and another
+token's ID give the same refusal, so a token learns nothing of another token's uploads.
 
 Uploads are open for a scope when the config in force sets `uploads_enabled` and the scope grants a
 script action that names an upload input. Only then are both tools listed, and a create is refused
@@ -561,19 +561,21 @@ Each call of an upload tool with a verified token writes one line, with the tool
 `{"id": "<upload_id>"}` as its `upload`. A call of an action that names an upload holds the ID in
 `arguments` as the agent passed it, never the mounted path.
 
-A `PUT` to an upload URL writes a line too, with `agent-proxy_upload_put` as its `action`. A `PUT`
-whose secret verifies writes one line, with `{"upload_id": "<upload_id>"}` as its `arguments`. A
-`PUT` refused before its secret verifies is audited under the 60-second rule, as the list below
-gives. A `PUT` that stored its file holds
+A `PUT` to an upload URL writes a line too, with `agent-proxy_upload_put` as its `action` and
+`{"upload_id": "<upload_id>"}` as its `arguments`. A `PUT` whose secret verifies and whose upload's
+owner the instance then reads writes one line. A `PUT` refused before that point is audited under
+the 60-second rule, as the list below gives. A `PUT` that stored its file holds
 `{"id": "<upload_id>", "bytes": <size>, "sha256": "<hex digest>"}` as its `upload`.
 
-- A `PUT` whose secret verifies is audited under the token name and scope that its upload's record
-  keeps, with no lookup in the token store. So a token revoked since the create does not change the
-  line, and the action's call that would use the file authenticates its token afresh.
+- A `PUT` whose upload's owner the instance read is audited under the token name and scope that the
+  upload's record keeps, with no lookup in the token store. So a token revoked since the create does
+  not change the line, and the action's call that would use the file authenticates its token afresh.
 - Anyone who reaches the port can send a `PUT`. So a `PUT` refused before its secret verifies is
   audited as a call with no verified token, under the 60-second rule above, which it shares with the
   tool calls that have no verified token. Uploads that are off, a declared length over the cap, a
   URL that no live upload takes, and a store that cannot be read each refuse a `PUT` at that point.
+  A `PUT` whose secret verifies is audited the same way when the store cannot create its temporary
+  file, or when its upload expires or goes, or the store fails, as the instance reads the owner.
 - A `PUT` whose request is cancelled, such as by a shutdown, writes no line.
 - While the writer is stopped, every `PUT` is refused and writes no line. When the line of a `PUT`
   that stored its file cannot be written, the `PUT` is refused, and the file stays stored.
