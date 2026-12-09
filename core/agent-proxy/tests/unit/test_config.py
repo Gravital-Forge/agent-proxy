@@ -154,6 +154,210 @@ def test_load_config_accepts_a_cage_cap_of_one(tmp_path: Path) -> None:
     assert _load(tmp_path, _config(max_cages=1)).max_cages == 1
 
 
+def test_load_config_defaults_the_upload_fields(tmp_path: Path) -> None:
+    """A config without upload fields loads with uploads off and the default limits."""
+    config = _load(tmp_path, _config())
+
+    assert config.uploads_enabled is False
+    assert config.max_upload_size == 25 * 2**20
+    assert config.max_live_uploads == 20
+
+
+def test_load_config_reads_the_upload_fields(tmp_path: Path) -> None:
+    """Each upload field loads as the file states it, the size in bytes."""
+    config = _load(
+        tmp_path,
+        _config(uploads_enabled=True, max_upload_size="2g", max_live_uploads=3),
+    )
+
+    assert config.uploads_enabled is True
+    assert config.max_upload_size == 2 * 2**30
+    assert config.max_live_uploads == 3
+
+
+@pytest.mark.parametrize(
+    ("size", "expected_bytes"),
+    [
+        pytest.param("1m", 2**20, id="smallest"),
+        pytest.param("25m", 25 * 2**20, id="mib"),
+        pytest.param("1g", 2**30, id="gib"),
+    ],
+)
+def test_load_config_reads_max_upload_size_in_bytes_with_no_floor(
+    tmp_path: Path, size: str, expected_bytes: int
+) -> None:
+    """max_upload_size counts MiB for 'm' and GiB for 'g', and has no floor."""
+    assert _load(tmp_path, _config(max_upload_size=size)).max_upload_size == (
+        expected_bytes
+    )
+
+
+def test_load_config_accepts_one_live_upload(tmp_path: Path) -> None:
+    """The smallest max_live_uploads allows is 1."""
+    assert _load(tmp_path, _config(max_live_uploads=1)).max_live_uploads == 1
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        pytest.param("0m", id="zero"),
+        pytest.param("08m", id="leading-zero"),
+        pytest.param("8M", id="upper-case-unit"),
+        pytest.param("8mb", id="two-letter-unit"),
+        pytest.param("8k", id="kib-unit"),
+        pytest.param("8", id="no-unit"),
+        pytest.param("1.5g", id="fraction"),
+        pytest.param(" 8m", id="leading-space"),
+        pytest.param("1" * 5000 + "g", id="past-the-int-digit-limit"),
+        pytest.param(8, id="integer"),
+        pytest.param(None, id="null"),
+    ],
+)
+def test_load_config_refuses_a_bad_max_upload_size_naming_the_form(
+    tmp_path: Path, size: object
+) -> None:
+    """A max_upload_size off the form fails the load with one message."""
+    error = _refusal(tmp_path, _config(max_upload_size=size))
+
+    assert len(error.errors) == 1
+    assert "max_upload_size: max_upload_size must match " in error.errors[0]
+    assert repr(r"^[1-9][0-9]*[mg]$") in error.errors[0]
+
+
+def test_load_config_names_a_refused_max_upload_size_once(tmp_path: Path) -> None:
+    """The refusal of a max_upload_size is the field, the form, and the value."""
+    error = _refusal(tmp_path, _config(max_upload_size="8k"))
+
+    assert error.errors == (
+        f"config file {str(tmp_path / 'config.yaml')!r}: "
+        "max_upload_size: max_upload_size must match '^[1-9][0-9]*[mg]$', "
+        "a count of MiB or GiB such as '25m', got '8k'",
+    )
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        pytest.param(
+            _config(uploads_enabled="true"),
+            "uploads_enabled: Input should be a valid boolean, got 'true'",
+            id="uploads-enabled-string",
+        ),
+        pytest.param(
+            _config(uploads_enabled=1),
+            "uploads_enabled: Input should be a valid boolean, got 1",
+            id="uploads-enabled-integer",
+        ),
+        pytest.param(
+            _config(max_live_uploads=0),
+            "max_live_uploads: Input should be greater than or equal to 1, got 0",
+            id="max-live-uploads-zero",
+        ),
+        pytest.param(
+            _config(max_live_uploads=True),
+            "max_live_uploads: Input should be a valid integer, got True",
+            id="max-live-uploads-boolean",
+        ),
+        pytest.param(
+            _config(max_live_uploads=2.0),
+            "max_live_uploads: Input should be a valid integer, got 2.0",
+            id="max-live-uploads-float",
+        ),
+        pytest.param(
+            _config(max_live_uploads="2"),
+            "max_live_uploads: Input should be a valid integer, got '2'",
+            id="max-live-uploads-string",
+        ),
+    ],
+)
+def test_load_config_refuses_a_bad_uploads_flag_or_live_limit(
+    tmp_path: Path, document: object, expected: str
+) -> None:
+    """Each bad uploads_enabled or max_live_uploads is one failure at its field."""
+    error = _refusal(tmp_path, document)
+
+    assert error.errors == (
+        f"config file {str(tmp_path / 'config.yaml')!r}: {expected}",
+    )
+
+
+def test_load_config_leaves_upload_base_url_unset_by_default(tmp_path: Path) -> None:
+    """A config without upload_base_url loads with no base URL of its own."""
+    assert _load(tmp_path, _config()).upload_base_url is None
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        pytest.param(
+            "https://proxy.example.com", "https://proxy.example.com/", id="no-slash"
+        ),
+        pytest.param(
+            "https://proxy.example.com/", "https://proxy.example.com/", id="slash"
+        ),
+        pytest.param(
+            "https://front.example.com/agent-proxy",
+            "https://front.example.com/agent-proxy/",
+            id="path",
+        ),
+        pytest.param(
+            "https://front.example.com/agent-proxy/",
+            "https://front.example.com/agent-proxy/",
+            id="path-and-slash",
+        ),
+        pytest.param(
+            "http://10.0.0.5:8080", "http://10.0.0.5:8080/", id="http-address-port"
+        ),
+    ],
+)
+def test_load_config_reads_upload_base_url_ending_in_one_slash(
+    tmp_path: Path, base_url: str, expected: str
+) -> None:
+    """A base with or without a trailing slash loads as the same URL."""
+    assert _load(tmp_path, _config(upload_base_url=base_url)).upload_base_url == (
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        pytest.param("ftp://proxy.example.com/", id="other-scheme"),
+        pytest.param("proxy.example.com", id="no-scheme"),
+        pytest.param("/agent-proxy/", id="path-only"),
+        pytest.param("https://", id="no-host"),
+        pytest.param("https:///agent-proxy", id="empty-host"),
+        pytest.param("https://:8443/", id="port-without-host"),
+        pytest.param("https://[::1/", id="unclosed-ipv6-host"),
+        pytest.param("https://proxy.example.com/?a=1", id="query"),
+        pytest.param("https://proxy.example.com/?", id="empty-query"),
+        pytest.param("https://proxy.example.com/#top", id="fragment"),
+        pytest.param("https://proxy.example.com/#", id="empty-fragment"),
+        pytest.param("https://bot@proxy.example.com/", id="user"),
+        pytest.param("https://bot:pw@proxy.example.com/", id="user-and-password"),
+        pytest.param("https://proxy.example.com:99999/", id="port-out-of-range"),
+        pytest.param("https://proxy.example.com:port/", id="port-not-a-number"),
+        pytest.param("https://proxy.example.com/a b", id="space"),
+        pytest.param("https://proxy.exa\nmple.com/", id="newline"),
+        pytest.param("", id="empty"),
+        pytest.param(8443, id="integer"),
+        pytest.param(None, id="null"),
+    ],
+)
+def test_load_config_refuses_a_bad_upload_base_url_naming_the_field(
+    tmp_path: Path, base_url: object
+) -> None:
+    """An upload_base_url that is no absolute http or https base fails the load once."""
+    error = _refusal(tmp_path, _config(upload_base_url=base_url))
+
+    assert error.errors == (
+        f"config file {str(tmp_path / 'config.yaml')!r}: "
+        "upload_base_url: upload_base_url must be an absolute http or https URL "
+        "with a host and no query, fragment, or user information, "
+        f"got {base_url!r}",
+    )
+
+
 def test_load_config_accepts_a_credential_outside_any_store(tmp_path: Path) -> None:
     """A grant may name any credential; the config load consults no store."""
     config = _load(tmp_path, _with_grant(credentials={"npm-token": {"env": "NPM"}}))

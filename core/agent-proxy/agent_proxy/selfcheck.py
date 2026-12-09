@@ -1,10 +1,12 @@
 """The self-check: one scope's local wiring, checked against the config in force."""
 
 import dataclasses
+import tempfile
 from collections.abc import Iterator, Mapping, Set
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
 
@@ -41,7 +43,9 @@ _DESCRIBE = CommandAction(
 )
 _NO_NETWORK = CageNetwork(name="none", environment={})
 
-CheckKind = Literal["credential", "root", "overflow_dir", "egress", "plugin"]
+CheckKind = Literal[
+    "credential", "root", "overflow_dir", "uploads_dir", "egress", "plugin"
+]
 
 
 @dataclass(frozen=True)
@@ -79,12 +83,17 @@ class SelfCheck:
     """Checks what can be wrong in a scope's wiring while the instance looks healthy."""
 
     def __init__(
-        self, client: DockerClient, credentials: CredentialStore, runner: CageRunner
+        self,
+        client: DockerClient,
+        credentials: CredentialStore,
+        runner: CageRunner,
+        uploads_dir: Path,
     ) -> None:
-        """Hold the instance's daemon client, credential store, and cage runner."""
+        """Hold the instance's daemon client, stores, runner, and uploads directory."""
         self._client = client
         self._credentials = credentials
         self._runner = runner
+        self._uploads_dir = uploads_dir
 
     def run(self, snapshot: Snapshot, scope_name: str) -> CheckReport:
         """Return the report of scope_name, a scope snapshot.config defines.
@@ -92,7 +101,8 @@ class SelfCheck:
         Each kind's subjects come once each, in the order the scope's grants
         first name them. A provided credential the grants name is checked by
         its provider's stored inputs, and its provider's domain list follows
-        the grants' lists; no provider runs. A failed check is an entry,
+        the grants' lists; no provider runs. The uploads directory is checked
+        only when the config has uploads on. A failed check is an entry,
         never an error.
         """
         config = snapshot.config
@@ -102,6 +112,7 @@ class SelfCheck:
             *self._credential_checks(grants, provided),
             *_root_checks(grants),
             _overflow_dir_check(config.overflow_dir),
+            *self._uploads_dir_checks(config),
             *self._egress_checks(grants, provided),
             *self._plugin_checks(config, grants),
         )
@@ -130,6 +141,29 @@ class SelfCheck:
                     ok=False,
                     detail=unset_message(name),
                 )
+
+    def _uploads_dir_checks(self, config: InstanceConfig) -> Iterator[CheckEntry]:
+        """Create and remove a temporary file in the uploads directory."""
+        if not config.uploads_enabled:
+            return
+        subject = str(self._uploads_dir)
+        try:
+            tempfile.TemporaryFile(dir=self._uploads_dir).close()
+        except OSError as error:
+            yield CheckEntry(
+                check="uploads_dir",
+                subject=subject,
+                ok=False,
+                detail=f"uploads directory {subject!r} cannot take a file:"
+                f" {error.strerror}",
+            )
+            return
+        yield CheckEntry(
+            check="uploads_dir",
+            subject=subject,
+            ok=True,
+            detail="the instance can create a file in it",
+        )
 
     def _egress_checks(
         self,

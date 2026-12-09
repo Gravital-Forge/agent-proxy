@@ -107,8 +107,20 @@ A script action runs an executable in the image. It states these members, and do
 - `output_schema` is a JSON Schema whose `type` is `"object"`, and it passes the draft 2020-12
   meta-schema check.
 
-[How an action runs](#how-an-action-runs) gives how a script receives its input and returns its
-output.
+A script action may also state `upload_inputs`, which names the inputs that take a file the agent
+uploads, as [Uploads](architecture.md#uploads) gives. An action that leaves it out takes no upload.
+It keeps these rules:
+
+- It is an array of at least one string, with no string repeated.
+- Each item matches `ACTION_NAME_PATTERN` in `config.py`, and is a top-level property of
+  `input_schema`.
+- That property's schema is an object that sets `type` to `"string"`, so `true` and a list of types
+  are refused.
+
+A command action or a provider action that states `upload_inputs` is refused.
+
+[How an action runs](#how-an-action-runs) gives how a script receives its input, an uploaded file
+included, and returns its output.
 
 ### A provider action
 
@@ -172,16 +184,17 @@ and command:
 
 - A command action's entrypoint is the argv above.
 - A script action's entrypoint is its `executable`, with no arguments. The script reads its input on
-  stdin as one compact UTF-8 JSON object, then end of file.
+  stdin as one compact UTF-8 JSON object, then end of file. Each upload input in that object holds a
+  path in place of the upload ID, as [An uploaded file](#an-uploaded-file) gives.
 - A provider action's entrypoint is its `executable`, with no arguments. It reads `{}` on stdin,
   then end of file. Its cage has no roots, and its credentials, `env`, `domains`, `cidrs`, and
   timeout come from the provided credential's entry in place of a grant.
 
 The proxy's root verifier runs first in every cage, and then replaces itself with that entrypoint.
 So the action still runs as PID 1, with its argv, stdin, and environment unchanged. A bare
-executable name is found on the image's `PATH`. The proxy owns `/.agent-proxy` in the cage, so an
-image must not rely on that path. [The root verifier](architecture.md#the-root-verifier) gives the
-verifier.
+executable name is found on the image's `PATH`. The proxy owns `/.agent-proxy` and
+`/run/agent-proxy` in the cage, so an image must not rely on either path.
+[The root verifier](architecture.md#the-root-verifier) gives the verifier.
 
 Inside the cage:
 
@@ -219,6 +232,18 @@ gives.
   [A scope's grants](reference.md#a-scopes-grants) gives. No `env` name can be `http_proxy`, because
   an `env` name holds no lower-case letter.
 
+### An uploaded file
+
+The agent passes an upload ID in each upload input. The proxy checks the ID before the call waits
+for a cage, and bind-mounts the upload's file read-only at `/run/agent-proxy/uploads/<input name>`.
+The script's stdin holds that path in place of the ID, so the script opens a path and never sees the
+ID or the store. For example, an action whose `upload_inputs` is `["file"]` reads
+`{"file":"/run/agent-proxy/uploads/file"}` where the agent passed `{"file":"upl_..."}`.
+
+- The file holds the bytes that the agent sent, unchanged. The script cannot write it.
+- An upload input that the call leaves out gets no mount and no path.
+- A delete of the upload while the call runs leaves the file readable until the cage ends.
+
 ## Checking a manifest
 
 Build the image, then check it from `core/agent-proxy/`:
@@ -236,8 +261,9 @@ reaches Docker, what it prints, and how it exits under
 `core/agent-proxy/tests/test-plugin/` is a working plugin. Its `Dockerfile` copies a `manifest.json`
 into the image, and a `describe` script onto the `PATH` that prints it. The manifest shows each
 action kind. Among its actions are a command action with a flag and a positional parameter, a script
-action whose executable the image also holds, and a provider action, `issue_value`. `COPY` keeps
-each file's mode, so an executable must already be executable in the build context.
+action whose executable the image also holds, a script action that takes an upload, `read_upload`,
+and a provider action, `issue_value`. `COPY` keeps each file's mode, so an executable must already
+be executable in the build context.
 
 Each directory under `plugins/` is a full plugin, and its README gives what it offers.
 `plugins/git/` is one: a uv package with its own tests, whose actions run git in the cage. Its

@@ -62,20 +62,28 @@ class FakeRunner:
 
 
 class Tree:
-    """An agent tree under tmp_path, with its overflow directory and a repo."""
+    """An agent tree under tmp_path, with its overflow directory and a repo.
+
+    The instance's uploads directory sits outside the tree, as the state
+    directory does.
+    """
 
     def __init__(self, tmp_path: Path) -> None:
-        """Create the tree, its overflow directory, and one repo in it."""
+        """Create the tree, its overflow directory, one repo, and an uploads dir."""
         self.agent_tree = tmp_path / "agent"
         self.overflow_dir = self.agent_tree / "overflow"
         self.repo = self.agent_tree / "repo"
+        self.uploads_dir = tmp_path / "state" / "uploads"
         self.overflow_dir.mkdir(parents=True)
         self.repo.mkdir()
+        self.uploads_dir.mkdir(parents=True)
 
     def snapshot(
         self,
         grants: Mapping[str, Mapping[str, object]],
         provided: Mapping[str, Mapping[str, object]] = MappingProxyType({}),
+        *,
+        uploads_enabled: bool = False,
     ) -> Snapshot:
         """Return a snapshot whose scope dev holds grants, and whose idle holds none."""
         config = InstanceConfig.model_validate(
@@ -83,6 +91,7 @@ class Tree:
                 "agent_tree": str(self.agent_tree),
                 "overflow_dir": str(self.overflow_dir),
                 "max_cages": MAX_CAGES,
+                "uploads_enabled": uploads_enabled,
                 "plugins": {"git": GIT_IMAGE, "github": GITHUB_IMAGE},
                 "scopes": {"dev": {"grants": grants}, "idle": {"grants": {}}},
                 "provided_credentials": provided,
@@ -156,8 +165,9 @@ def _check(
     store: CredentialStore,
     runner: FakeRunner,
     client: mock.MagicMock | None = None,
+    uploads_dir: Path = Path("/nonexistent/uploads"),
 ) -> CheckReport:
-    self_check = SelfCheck(client or _docker(), store, runner)
+    self_check = SelfCheck(client or _docker(), store, runner, uploads_dir)
     return self_check.run(snapshot, "dev")
 
 
@@ -540,6 +550,53 @@ def test_a_missing_overflow_dir_fails_with_the_overflow_error(
     )
 
 
+def test_a_writable_uploads_dir_passes_when_uploads_are_on(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """The check leaves the uploads directory empty."""
+    snapshot = tree.snapshot({}, uploads_enabled=True)
+
+    report = _check(snapshot, store, runner, uploads_dir=tree.uploads_dir)
+
+    assert _entries(report, "uploads_dir") == [
+        CheckEntry(
+            check="uploads_dir",
+            subject=str(tree.uploads_dir),
+            ok=True,
+            detail="the instance can create a file in it",
+        )
+    ]
+    assert list(tree.uploads_dir.iterdir()) == []
+
+
+def test_a_missing_uploads_dir_fails_with_the_os_error(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """The detail names the directory and the OS error."""
+    tree.uploads_dir.rmdir()
+    snapshot = tree.snapshot({}, uploads_enabled=True)
+
+    report = _check(snapshot, store, runner, uploads_dir=tree.uploads_dir)
+
+    [entry] = _entries(report, "uploads_dir")
+    assert entry.ok is False
+    assert entry.detail == (
+        f"uploads directory {str(tree.uploads_dir)!r} cannot take a file: "
+        f"{os.strerror(errno.ENOENT)}"
+    )
+
+
+def test_no_uploads_dir_entry_when_uploads_are_off(
+    tree: Tree, store: CredentialStore, runner: FakeRunner
+) -> None:
+    """A config without uploads reports nothing new, even for a missing directory."""
+    tree.uploads_dir.rmdir()
+
+    report = _check(tree.snapshot({}), store, runner, uploads_dir=tree.uploads_dir)
+
+    assert _entries(report, "uploads_dir") == []
+
+
 def test_a_running_proxy_passes_and_names_its_domains(
     tree: Tree, store: CredentialStore, runner: FakeRunner
 ) -> None:
@@ -807,7 +864,7 @@ def test_plugins_come_once_each_in_first_named_order(
 def test_entries_come_in_kind_order(
     tree: Tree, store: CredentialStore, runner: FakeRunner
 ) -> None:
-    """Credentials, roots, the overflow directory, egress, then plugins."""
+    """Credentials, roots, the overflow and uploads directories, egress, plugins."""
     store.set("api-token", SECRET)
     name = _proxy_name("example.com")
     client = _docker({name: _proxy("running")})
@@ -818,15 +875,17 @@ def test_entries_come_in_kind_order(
                 domains=("example.com",),
                 credentials=("api-token",),
             )
-        }
+        },
+        uploads_enabled=True,
     )
 
-    report = _check(snapshot, store, runner, client)
+    report = _check(snapshot, store, runner, client, tree.uploads_dir)
 
     assert [(entry.check, entry.subject) for entry in report.checks] == [
         ("credential", "api-token"),
         ("root", str(tree.repo)),
         ("overflow_dir", str(tree.overflow_dir)),
+        ("uploads_dir", str(tree.uploads_dir)),
         ("egress", name),
         ("plugin", "git"),
     ]
@@ -837,7 +896,7 @@ def test_a_scope_with_no_grants_has_only_its_overflow_dir_entry(
     tree: Tree, store: CredentialStore, runner: FakeRunner
 ) -> None:
     """The report names the scope it checked, and no cage runs."""
-    self_check = SelfCheck(_docker(), store, runner)
+    self_check = SelfCheck(_docker(), store, runner, tree.uploads_dir)
 
     report = self_check.run(tree.snapshot({}), "idle")
 

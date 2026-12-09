@@ -2,8 +2,10 @@ import errno
 import json
 import os
 import re
+import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,6 +31,12 @@ from agent_proxy.errors import ProxyError
 from agent_proxy.mcp import (
     REFUSAL_PREFIX,
     TOKENLESS_LINE_INTERVAL,
+    UPLOAD_CREATE_DESCRIPTION,
+    UPLOAD_CREATE_INPUT_SCHEMA,
+    UPLOAD_CREATE_TOOL,
+    UPLOAD_DELETE_DESCRIPTION,
+    UPLOAD_DELETE_INPUT_SCHEMA,
+    UPLOAD_DELETE_TOOL,
     CallGateway,
     CallRefusedError,
     ToolSpec,
@@ -52,6 +60,7 @@ from agent_proxy.selfcheck import (
     CheckEntry,
     CheckReport,
 )
+from agent_proxy.uploads import UPLOAD_ID_PATTERN, UPLOAD_LIFETIME, UploadStore
 
 MINTED_AT = datetime(2026, 9, 30, 12, 0, tzinfo=UTC)
 LATER = MINTED_AT + timedelta(minutes=5)
@@ -69,6 +78,10 @@ AUDIT_REFUSAL = re.compile(
 )
 NOT_SQLITE = b"this file is not a SQLite database\n" * 8
 METADATA_CIDR = "169.254.169.254/32"
+BASE_URL = "http://proxy.test:8080/"
+MAX_LIVE_UPLOADS = 2
+UPLOAD_STORE_REFUSAL = "the upload store could not be read or written"
+UNKNOWN_UPLOAD = "upl_" + "Z" * 22
 
 TOOLS_MANIFEST = parse_manifest(
     json.dumps(
@@ -96,6 +109,21 @@ TOOLS_MANIFEST = parse_manifest(
                     "executable": "/plugin/count-bytes",
                     "output_schema": {"type": "object"},
                 },
+                "attach": {
+                    "kind": "script",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string"},
+                            "title": {"type": "string"},
+                        },
+                    },
+                    "credentials": [],
+                    "timeout": "10s",
+                    "executable": "/plugin/attach",
+                    "output_schema": {"type": "object"},
+                    "upload_inputs": ["file"],
+                },
             }
         }
     ).encode()
@@ -111,6 +139,9 @@ CONFIG = InstanceConfig.model_validate(
         "agent_tree": AGENT_TREE,
         "overflow_dir": OVERFLOW_DIR,
         "max_cages": MAX_CAGES,
+        "uploads_enabled": True,
+        "max_upload_size": "2m",
+        "max_live_uploads": MAX_LIVE_UPLOADS,
         "plugins": {"tools": TOOLS_IMAGE, "other": OTHER_IMAGE},
         "scopes": {
             "dev": {
@@ -123,14 +154,17 @@ CONFIG = InstanceConfig.model_validate(
                 "grants": {
                     "other.echo": _grant([]),
                     "other.count_bytes": _grant([], [METADATA_CIDR]),
+                    "other.attach": _grant([]),
                 }
             },
         },
     }
 )
-SNAPSHOT = Snapshot(
-    config=CONFIG,
-    manifests=MappingProxyType({"tools": TOOLS_MANIFEST, "other": TOOLS_MANIFEST}),
+MANIFESTS = MappingProxyType({"tools": TOOLS_MANIFEST, "other": TOOLS_MANIFEST})
+SNAPSHOT = Snapshot(config=CONFIG, manifests=MANIFESTS, warnings=())
+UPLOADS_OFF = Snapshot(
+    config=CONFIG.model_copy(update={"uploads_enabled": False}),
+    manifests=MANIFESTS,
     warnings=(),
 )
 ECHO_OUTCOME = Outcome(
@@ -256,6 +290,8 @@ class Harness:
     audit_dir: Path
     tokens_path: Path
     token: str
+    uploads: UploadStore
+    uploads_path: Path
 
 
 @pytest.fixture
@@ -266,12 +302,15 @@ def harness(tmp_path: Path) -> Harness:
     store = TokenStore(tokens_path, now=clock)
     audit_dir = tmp_path / "audit"
     audit = AuditWriter(audit_dir)
+    uploads = UploadStore(tmp_path, clock)
     live = LiveConfig(SNAPSHOT, RecordingEgress())
     runner = FakeRunner(live)
     provided = FakeProvided(live)
     self_check = FakeSelfCheck(live)
     return Harness(
-        gateway=CallGateway(store, live, runner, provided, self_check, audit, clock),
+        gateway=CallGateway(
+            store, live, runner, provided, self_check, audit, uploads, clock
+        ),
         runner=runner,
         provided=provided,
         self_check=self_check,
@@ -282,6 +321,8 @@ def harness(tmp_path: Path) -> Harness:
         audit_dir=audit_dir,
         tokens_path=tokens_path,
         token=store.mint("ci-bot", "dev", None),
+        uploads=uploads,
+        uploads_path=tmp_path / "uploads.sqlite3",
     )
 
 
@@ -304,7 +345,7 @@ def _refusal(
     tool: str = "tools_echo",
 ) -> str:
     with pytest.raises(CallRefusedError) as caught:
-        harness.gateway.call(authorization, tool, ECHO_ARGUMENTS)
+        harness.gateway.call(authorization, tool, ECHO_ARGUMENTS, BASE_URL)
     return str(caught.value)
 
 
@@ -505,14 +546,16 @@ def test_a_runner_refusal_surfaces_its_own_text(
 
 def test_a_granted_call_returns_the_outcomes_content(harness: Harness) -> None:
     """The reply is the outcome's content."""
-    reply = harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    reply = harness.gateway.call(
+        _bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL
+    )
 
     assert reply == ECHO_OUTCOME.content
 
 
 def test_a_granted_call_gives_the_runner_its_cage_call(harness: Harness) -> None:
     """The cage call carries the ID, image, action, grant, network, and limits."""
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     [call] = harness.runner.calls
     assert re.fullmatch(CALL_ID_PATTERN, call.call_id)
@@ -523,11 +566,12 @@ def test_a_granted_call_gives_the_runner_its_cage_call(harness: Harness) -> None
     assert call.network == cage_network(Allowlist.of(["example.com"]))
     assert call.overflow_dir == OVERFLOW_DIR
     assert call.max_cages == MAX_CAGES
+    assert call.uploads == {}
 
 
 def test_a_tool_name_splits_at_its_first_underscore(harness: Harness) -> None:
     """tools_count_bytes is plugin tools and action count_bytes."""
-    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {})
+    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {}, BASE_URL)
 
     [call] = harness.runner.calls
     assert call.action == TOOLS_MANIFEST.actions["count_bytes"]
@@ -537,7 +581,7 @@ def test_a_grant_with_an_empty_allowlist_joins_the_network_with_no_proxy(
     harness: Harness,
 ) -> None:
     """A grant with no domains and no CIDRs gives its cage call the empty network."""
-    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {})
+    harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {}, BASE_URL)
 
     [call] = harness.runner.calls
     assert call.network == cage_network(Allowlist.of([]))
@@ -549,7 +593,7 @@ def test_a_granted_call_joins_the_network_of_its_grant_s_cidrs(
     """A grant's CIDRs reach its cage call's network, with no domains beside them."""
     token = harness.store.mint("ops-bot", "ops", None)
 
-    harness.gateway.call(_bearer(token), "other_count_bytes", {})
+    harness.gateway.call(_bearer(token), "other_count_bytes", {}, BASE_URL)
 
     [call] = harness.runner.calls
     assert call.network == cage_network(Allowlist.of([], [METADATA_CIDR]))
@@ -559,7 +603,7 @@ def test_a_granted_call_sets_last_used_at(harness: Harness) -> None:
     """The call records the token's use at the clock's time."""
     harness.clock.moment = LATER
 
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     assert _last_used(harness) == LATER
 
@@ -579,14 +623,16 @@ def test_a_failed_script_returns_its_content_as_a_normal_reply(
     """A failed script's reply is its command-shaped content, not a refusal."""
     harness.runner.result = FAILED_SCRIPT
 
-    reply = harness.gateway.call(_bearer(harness.token), "tools_count_bytes", {})
+    reply = harness.gateway.call(
+        _bearer(harness.token), "tools_count_bytes", {}, BASE_URL
+    )
 
     assert reply == FAILED_SCRIPT.content
 
 
 def test_the_runner_runs_while_the_snapshot_is_in_use(harness: Harness) -> None:
     """The call holds live.use() around run and releases it afterwards."""
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     [(snapshot, count)] = harness.runner.held
     assert snapshot is SNAPSHOT
@@ -596,7 +642,7 @@ def test_the_runner_runs_while_the_snapshot_is_in_use(harness: Harness) -> None:
 
 def test_every_call_writes_one_audit_line(harness: Harness) -> None:
     """Granted and refused calls each write exactly one line."""
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
     _refusal(harness, _bearer(harness.token), "other_echo")
     _refusal(harness, _bearer(UNKNOWN_TOKEN))
 
@@ -607,7 +653,7 @@ def test_a_granted_calls_audit_line(harness: Harness) -> None:
     """The line holds the call's start, token, tool, arguments, and outcome."""
     harness.clock.moment = LATER
 
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     assert _audit_lines(harness) == [
         {
@@ -625,6 +671,7 @@ def test_a_granted_calls_audit_line(harness: Harness) -> None:
             "truncated": False,
             "refusal": None,
             "credential": None,
+            "upload": None,
         }
     ]
 
@@ -655,6 +702,7 @@ def test_a_bad_tokens_audit_line_has_no_token_fields_and_no_arguments(
         "truncated": False,
         "refusal": TOKEN_REFUSAL,
         "credential": None,
+        "upload": None,
     }
 
 
@@ -709,7 +757,7 @@ def test_the_provided_values_resolve_for_the_calls_grant_while_in_use(
     harness: Harness,
 ) -> None:
     """The grant's provided values resolve once, on the snapshot the call holds."""
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     assert harness.provided.resolves == [
         (SNAPSHOT, CONFIG.scopes["dev"].grants["tools.echo"], 1)
@@ -720,7 +768,7 @@ def test_the_cage_call_carries_the_resolved_values(harness: Harness) -> None:
     """The runner gets the resolved map as the cage call's provided values."""
     harness.provided.result = {"app-token": "ghs_value"}
 
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     [call] = harness.runner.calls
     assert call.provided == {"app-token": "ghs_value"}
@@ -775,7 +823,7 @@ def test_a_failed_audit_write_withholds_the_result_and_the_next_call_succeeds(
     bearer = _bearer(harness.token)
 
     with pytest.raises(CallRefusedError) as caught:
-        harness.gateway.call(bearer, "tools_echo", ECHO_ARGUMENTS)
+        harness.gateway.call(bearer, "tools_echo", ECHO_ARGUMENTS, BASE_URL)
     first_id = harness.runner.calls[0].call_id
     assert str(caught.value) == (
         "the action ran and may have taken effect, but the audit log could not"
@@ -783,7 +831,7 @@ def test_a_failed_audit_write_withholds_the_result_and_the_next_call_succeeds(
         " changed before a retry"
     )
 
-    reply = harness.gateway.call(bearer, "tools_echo", ECHO_ARGUMENTS)
+    reply = harness.gateway.call(bearer, "tools_echo", ECHO_ARGUMENTS, BASE_URL)
 
     assert reply == ECHO_OUTCOME.content
     second_id = harness.runner.calls[1].call_id
@@ -971,7 +1019,7 @@ def test_a_verified_call_is_audited_inside_the_tokenless_interval(
     """The interval holds back tokenless lines only."""
     _tokenless_refusals(harness, 1)
 
-    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS)
+    harness.gateway.call(_bearer(harness.token), "tools_echo", ECHO_ARGUMENTS, BASE_URL)
     _refusal(harness, _bearer(harness.token), "other_echo")
 
     assert [line["token_name"] for line in _audit_lines(harness)] == [
@@ -1044,13 +1092,13 @@ def _self_check_refusal(
     arguments: dict[str, object] | None = None,
 ) -> str:
     with pytest.raises(CallRefusedError) as caught:
-        harness.gateway.call(authorization, SELF_CHECK_TOOL, arguments or {})
+        harness.gateway.call(authorization, SELF_CHECK_TOOL, arguments or {}, BASE_URL)
     return str(caught.value)
 
 
 def test_the_self_check_returns_the_scopes_report(harness: Harness) -> None:
     """The reply is the report's content, and no cage call runs for it."""
-    reply = harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {})
+    reply = harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {}, BASE_URL)
 
     assert reply == CheckReport(scope="dev", checks=CHECKS).content()
     assert reply["ok"] is False
@@ -1059,7 +1107,7 @@ def test_the_self_check_returns_the_scopes_report(harness: Harness) -> None:
 
 def test_the_self_check_runs_while_the_snapshot_is_in_use(harness: Harness) -> None:
     """The check runs on the snapshot in force, held in use, released afterwards."""
-    harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {})
+    harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {}, BASE_URL)
 
     assert harness.self_check.runs == [(SNAPSHOT, "dev", 1)]
     assert harness.live._uses == {}
@@ -1069,7 +1117,7 @@ def test_the_self_check_sets_last_used_at(harness: Harness) -> None:
     """The self-check authenticates the token as any call does."""
     harness.clock.moment = LATER
 
-    harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {})
+    harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {}, BASE_URL)
 
     assert _last_used(harness) == LATER
 
@@ -1118,7 +1166,7 @@ def test_the_self_checks_audit_line(harness: Harness) -> None:
     """One line holds the call's start, token, tool, and no cage's output."""
     harness.clock.moment = LATER
 
-    harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {})
+    harness.gateway.call(_bearer(harness.token), SELF_CHECK_TOOL, {}, BASE_URL)
 
     [line] = _audit_lines(harness)
     duration_ms = line.pop("duration_ms")
@@ -1140,6 +1188,7 @@ def test_the_self_checks_audit_line(harness: Harness) -> None:
         "truncated": False,
         "refusal": None,
         "credential": None,
+        "upload": None,
     }
 
 
@@ -1249,6 +1298,7 @@ def test_check_scopes_writes_one_audit_line_per_scope(harness: Harness) -> None:
             "truncated": False,
             "refusal": None,
             "credential": None,
+            "upload": None,
         }
         for scope in ("dev", "ops")
     ]
@@ -1265,3 +1315,561 @@ def test_check_scopes_withholds_the_reports_when_a_line_cannot_be_written(
     assert AUDIT_REFUSAL.fullmatch(refusal)
     assert [scope for _, scope, _ in harness.self_check.runs] == ["dev"]
     assert harness.live._uses == {}
+
+
+UPLOAD_CREATE_SPEC = ToolSpec(
+    UPLOAD_CREATE_TOOL, UPLOAD_CREATE_INPUT_SCHEMA, UPLOAD_CREATE_DESCRIPTION
+)
+UPLOAD_DELETE_SPEC = ToolSpec(
+    UPLOAD_DELETE_TOOL, UPLOAD_DELETE_INPUT_SCHEMA, UPLOAD_DELETE_DESCRIPTION
+)
+
+
+def _ops_token(harness: Harness) -> str:
+    """Mint a token of ops, the scope whose grant takes an upload, as ops-bot."""
+    return harness.store.mint("ops-bot", "ops", None)
+
+
+def _upload(harness: Harness, owner: str = "ops-bot", scope: str = "ops") -> str:
+    """Store a filled upload of the token named owner, and return its ID."""
+    created = harness.uploads.create(owner, scope, MAX_LIVE_UPLOADS)
+    writer = harness.uploads.open_fill(created.upload_id, created.secret, 64)
+    writer.write(b"report")
+    writer.commit()
+    return created.upload_id
+
+
+def _upload_count(harness: Harness) -> int:
+    with closing(sqlite3.connect(harness.uploads_path)) as connection:
+        (count,) = connection.execute("SELECT COUNT(*) FROM uploads").fetchone()
+    return count
+
+
+def _call_refusal(
+    harness: Harness, token: str, tool: str, arguments: dict[str, object]
+) -> str:
+    with pytest.raises(CallRefusedError) as caught:
+        harness.gateway.call(_bearer(token), tool, arguments, BASE_URL)
+    return str(caught.value)
+
+
+def _create(harness: Harness, token: str) -> Mapping[str, object]:
+    return harness.gateway.call(_bearer(token), UPLOAD_CREATE_TOOL, {}, BASE_URL)
+
+
+def _without_timing(line: dict[str, object]) -> dict[str, object]:
+    """Return line without its call ID and duration, after checking their form."""
+    call_id = line.pop("call_id")
+    duration_ms = line.pop("duration_ms")
+    assert isinstance(call_id, str)
+    assert re.fullmatch(CALL_ID_PATTERN, call_id)
+    assert isinstance(duration_ms, int)
+    assert duration_ms >= 0
+    return line
+
+
+def test_both_upload_tools_list_when_uploads_are_open_for_the_scope(
+    harness: Harness,
+) -> None:
+    """Uploads on and a grant whose action takes an upload list both tools."""
+    listed = harness.gateway.list_tools(_bearer(_ops_token(harness)))
+
+    assert listed == [
+        SELF_CHECK_SPEC,
+        UPLOAD_CREATE_SPEC,
+        UPLOAD_DELETE_SPEC,
+        ToolSpec("other_attach", TOOLS_MANIFEST.actions["attach"].input_schema),
+        ToolSpec(
+            "other_count_bytes", TOOLS_MANIFEST.actions["count_bytes"].input_schema
+        ),
+        ToolSpec("other_echo", TOOLS_MANIFEST.actions["echo"].input_schema),
+    ]
+
+
+def test_no_upload_tool_lists_when_uploads_are_off(harness: Harness) -> None:
+    """With uploads off, a scope with an upload-taking grant lists neither tool."""
+    harness.live.reload(lambda: UPLOADS_OFF)
+
+    listed = harness.gateway.list_tools(_bearer(_ops_token(harness)))
+
+    assert [spec.name for spec in listed] == [
+        SELF_CHECK_TOOL,
+        "other_attach",
+        "other_count_bytes",
+        "other_echo",
+    ]
+
+
+def test_no_upload_tool_lists_for_a_scope_with_no_upload_taking_grant(
+    harness: Harness,
+) -> None:
+    """A scope whose script action names no upload input lists neither tool."""
+    listed = harness.gateway.list_tools(_bearer(harness.token))
+
+    assert [spec.name for spec in listed] == [
+        SELF_CHECK_TOOL,
+        "tools_count_bytes",
+        "tools_echo",
+    ]
+
+
+def test_create_replies_with_the_upload_s_id_url_expiry_and_cap(
+    harness: Harness,
+) -> None:
+    """The URL is the request's base URL, the upload's path, and a secret."""
+    reply = _create(harness, _ops_token(harness))
+
+    upload_id = reply["upload_id"]
+    url = reply["url"]
+    assert isinstance(upload_id, str)
+    assert re.fullmatch(UPLOAD_ID_PATTERN, upload_id)
+    assert isinstance(url, str)
+    assert re.fullmatch(
+        re.escape(f"{BASE_URL}uploads/{upload_id}/") + r"[A-Za-z0-9_-]{43}", url
+    )
+    assert reply == {
+        "upload_id": upload_id,
+        "url": url,
+        "expires_at": (MINTED_AT + UPLOAD_LIFETIME).isoformat(),
+        "max_bytes": 2 * 2**20,
+    }
+
+
+def test_create_s_url_carries_the_secret_that_fills_the_upload(
+    harness: Harness,
+) -> None:
+    """The secret at the URL's end opens the upload for its one file."""
+    reply = _create(harness, _ops_token(harness))
+    upload_id = str(reply["upload_id"])
+    secret = str(reply["url"]).rpartition("/")[2]
+
+    writer = harness.uploads.open_fill(upload_id, secret, 64)
+    writer.write(b"report")
+    writer.commit()
+
+    assert harness.uploads.resolve("ops-bot", upload_id).read_bytes() == b"report"
+
+
+def test_create_s_upload_belongs_to_the_calling_token(harness: Harness) -> None:
+    """The store records the token's name and scope as the upload's owner."""
+    reply = _create(harness, _ops_token(harness))
+
+    assert harness.uploads.owner(str(reply["upload_id"])) == ("ops-bot", "ops")
+
+
+def test_create_s_audit_line_names_its_upload(harness: Harness) -> None:
+    """One line holds the token, the tool, and the upload's ID."""
+    harness.clock.moment = LATER
+
+    reply = _create(harness, _ops_token(harness))
+
+    [line] = _audit_lines(harness)
+    assert _without_timing(line) == {
+        "timestamp": LATER.isoformat(),
+        "token_name": "ops-bot",
+        "scope": "ops",
+        "action": UPLOAD_CREATE_TOOL,
+        "arguments": {},
+        "arguments_cut": None,
+        "exit_code": None,
+        "stdout_bytes": None,
+        "stderr_bytes": None,
+        "truncated": False,
+        "refusal": None,
+        "credential": None,
+        "upload": {"id": reply["upload_id"]},
+    }
+
+
+def test_create_releases_the_snapshot_it_held(harness: Harness) -> None:
+    """The create holds the snapshot in force while it runs, and no longer."""
+    _create(harness, _ops_token(harness))
+
+    assert harness.live._uses == {}
+
+
+def _uploads_off(harness: Harness) -> str:
+    harness.live.reload(lambda: UPLOADS_OFF)
+    return _ops_token(harness)
+
+
+def _no_upload_grant(harness: Harness) -> str:
+    return harness.token
+
+
+def _undefined_scope(harness: Harness) -> str:
+    return harness.store.mint("ghost-bot", "ghost", None)
+
+
+@pytest.mark.parametrize(
+    ("make_token", "refusal"),
+    [
+        pytest.param(
+            _uploads_off, "uploads are off in the config in force", id="uploads-off"
+        ),
+        pytest.param(
+            _no_upload_grant,
+            "scope 'dev' has no grant of an action that takes an upload input",
+            id="no-upload-grant",
+        ),
+        pytest.param(
+            _undefined_scope,
+            "scope 'ghost' is not defined in the config in force",
+            id="undefined-scope",
+        ),
+    ],
+)
+def test_create_is_refused_and_audited_when_uploads_are_not_open(
+    harness: Harness, make_token: Callable[[Harness], str], refusal: str
+) -> None:
+    """No upload is stored, and the one line holds the refusal."""
+    token = make_token(harness)
+
+    assert _call_refusal(harness, token, UPLOAD_CREATE_TOOL, {}) == refusal
+
+    assert _upload_count(harness) == 0
+    [line] = _audit_lines(harness)
+    assert line["action"] == UPLOAD_CREATE_TOOL
+    assert line["refusal"] == refusal
+    assert line["upload"] is None
+
+
+def test_create_refuses_any_input(harness: Harness) -> None:
+    """The create's schema takes no property; the refusal names the violation."""
+    refusal = _call_refusal(
+        harness, _ops_token(harness), UPLOAD_CREATE_TOOL, {"size": 5}
+    )
+
+    assert refusal == "$: Additional properties are not allowed ('size' was unexpected)"
+    assert _upload_count(harness) == 0
+
+
+def test_create_past_the_live_upload_limit_is_refused_with_the_store_s_text(
+    harness: Harness,
+) -> None:
+    """The config's limit reaches the store, and its refusal reaches the caller."""
+    token = _ops_token(harness)
+    for _ in range(MAX_LIVE_UPLOADS):
+        _create(harness, token)
+
+    refusal = _call_refusal(harness, token, UPLOAD_CREATE_TOOL, {})
+
+    assert refusal == (
+        f"token 'ops-bot' holds {MAX_LIVE_UPLOADS} live uploads, and the limit is"
+        f" {MAX_LIVE_UPLOADS}; delete one or wait for one to expire"
+    )
+    assert _audit_lines(harness)[-1]["refusal"] == refusal
+
+
+def test_create_refuses_a_token_that_does_not_authenticate(harness: Harness) -> None:
+    """The create gets the one token refusal, and stores nothing."""
+    refusal = _call_refusal(harness, UNKNOWN_TOKEN, UPLOAD_CREATE_TOOL, {})
+
+    assert refusal == TOKEN_REFUSAL
+    assert _upload_count(harness) == 0
+
+
+def test_an_unreadable_upload_store_refuses_a_create(harness: Harness) -> None:
+    """A store file that is not SQLite gives the fixed refusal, audited."""
+    token = _ops_token(harness)
+    harness.uploads_path.write_bytes(NOT_SQLITE)
+
+    refusal = _call_refusal(harness, token, UPLOAD_CREATE_TOOL, {})
+
+    assert refusal == UPLOAD_STORE_REFUSAL
+    [line] = _audit_lines(harness)
+    assert line["refusal"] == UPLOAD_STORE_REFUSAL
+
+
+def test_delete_removes_the_token_s_upload_and_replies_deleted(
+    harness: Harness,
+) -> None:
+    """The reply says the upload is deleted, and the store holds it no longer."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+
+    reply = harness.gateway.call(
+        _bearer(token), UPLOAD_DELETE_TOOL, {"upload_id": upload_id}, BASE_URL
+    )
+
+    assert reply == {"deleted": True}
+    assert harness.uploads.owner(upload_id) is None
+
+
+def test_delete_s_audit_line_names_its_upload(harness: Harness) -> None:
+    """One line holds the token, the tool, the arguments, and the upload's ID."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+
+    harness.gateway.call(
+        _bearer(token), UPLOAD_DELETE_TOOL, {"upload_id": upload_id}, BASE_URL
+    )
+
+    [line] = _audit_lines(harness)
+    assert _without_timing(line) == {
+        "timestamp": MINTED_AT.isoformat(),
+        "token_name": "ops-bot",
+        "scope": "ops",
+        "action": UPLOAD_DELETE_TOOL,
+        "arguments": {"upload_id": upload_id},
+        "arguments_cut": None,
+        "exit_code": None,
+        "stdout_bytes": None,
+        "stderr_bytes": None,
+        "truncated": False,
+        "refusal": None,
+        "credential": None,
+        "upload": {"id": upload_id},
+    }
+
+
+def test_delete_runs_when_uploads_are_off(harness: Harness) -> None:
+    """A reload that turns uploads off leaves each upload deletable."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+    harness.live.reload(lambda: UPLOADS_OFF)
+
+    reply = harness.gateway.call(
+        _bearer(token), UPLOAD_DELETE_TOOL, {"upload_id": upload_id}, BASE_URL
+    )
+
+    assert reply == {"deleted": True}
+
+
+def test_delete_runs_for_a_scope_with_no_upload_taking_grant(
+    harness: Harness,
+) -> None:
+    """A token can free its own upload whatever its scope grants."""
+    upload_id = _upload(harness, "ci-bot", "dev")
+
+    reply = harness.gateway.call(
+        _bearer(harness.token), UPLOAD_DELETE_TOOL, {"upload_id": upload_id}, BASE_URL
+    )
+
+    assert reply == {"deleted": True}
+
+
+def test_delete_gives_one_refusal_for_another_token_s_upload_and_an_unknown_one(
+    harness: Harness,
+) -> None:
+    """Another token's upload stays, and its refusal is the unknown one's."""
+    ops = _ops_token(harness)
+    upload_id = _upload(harness)
+    arguments: dict[str, object] = {"upload_id": upload_id}
+
+    foreign = _call_refusal(harness, harness.token, UPLOAD_DELETE_TOOL, arguments)
+    assert harness.uploads.owner(upload_id) == ("ops-bot", "ops")
+    harness.gateway.call(_bearer(ops), UPLOAD_DELETE_TOOL, arguments, BASE_URL)
+    unknown = _call_refusal(harness, harness.token, UPLOAD_DELETE_TOOL, arguments)
+
+    assert foreign == unknown
+    assert [line["refusal"] for line in _audit_lines(harness)] == [
+        foreign,
+        None,
+        unknown,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refusal"),
+    [
+        pytest.param({}, "$: 'upload_id' is a required property", id="missing"),
+        pytest.param(
+            {"upload_id": 5}, "$.upload_id: 5 is not of type 'string'", id="not-string"
+        ),
+        pytest.param(
+            {"upload_id": UNKNOWN_UPLOAD, "force": True},
+            "$: Additional properties are not allowed ('force' was unexpected)",
+            id="extra",
+        ),
+    ],
+)
+def test_delete_refuses_input_its_schema_does_not_take(
+    harness: Harness, arguments: dict[str, object], refusal: str
+) -> None:
+    """The refusal names the violation, and the line records it."""
+    assert _call_refusal(harness, harness.token, UPLOAD_DELETE_TOOL, arguments) == (
+        refusal
+    )
+
+    [line] = _audit_lines(harness)
+    assert line["refusal"] == refusal
+    assert line["upload"] is None
+
+
+def test_an_unreadable_upload_store_refuses_a_delete(harness: Harness) -> None:
+    """A store file that is not SQLite gives the fixed refusal."""
+    harness.uploads_path.write_bytes(NOT_SQLITE)
+
+    refusal = _call_refusal(
+        harness, harness.token, UPLOAD_DELETE_TOOL, {"upload_id": UNKNOWN_UPLOAD}
+    )
+
+    assert refusal == UPLOAD_STORE_REFUSAL
+
+
+def test_a_delete_whose_file_cannot_be_removed_still_deletes_the_upload(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The record is gone, so the delete succeeds and is audited; a warning names it."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+    uploads_dir = harness.uploads_path.parent / "uploads"
+    uploads_dir.chmod(0o500)
+    try:
+        reply = harness.gateway.call(
+            _bearer(token), UPLOAD_DELETE_TOOL, {"upload_id": upload_id}, BASE_URL
+        )
+    finally:
+        uploads_dir.chmod(0o700)
+
+    assert reply == {"deleted": True}
+    assert harness.uploads.owner(upload_id) is None
+    [line] = _audit_lines(harness)
+    assert line["refusal"] is None
+    assert line["upload"] == {"id": upload_id}
+    assert any(upload_id in message for message in caplog.messages)
+
+
+def test_an_action_call_uses_a_filled_upload_after_uploads_are_turned_off(
+    harness: Harness,
+) -> None:
+    """A reload that turns uploads off leaves each filled upload usable."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+    harness.live.reload(lambda: UPLOADS_OFF)
+
+    harness.gateway.call(_bearer(token), "other_attach", {"file": upload_id}, BASE_URL)
+
+    [call] = harness.runner.calls
+    assert call.uploads == {"file": str(harness.uploads.resolve("ops-bot", upload_id))}
+
+
+def test_an_action_call_gives_the_runner_each_upload_s_host_path(
+    harness: Harness,
+) -> None:
+    """The cage call maps the upload input to the file; the arguments keep the ID."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+    arguments: dict[str, object] = {"file": upload_id, "title": "Q3"}
+
+    harness.gateway.call(_bearer(token), "other_attach", arguments, BASE_URL)
+
+    [call] = harness.runner.calls
+    host_path = harness.uploads.resolve("ops-bot", upload_id)
+    assert call.uploads == {"file": str(host_path)}
+    assert call.arguments == arguments
+
+
+def test_an_action_call_s_audit_line_holds_the_upload_id_as_passed(
+    harness: Harness,
+) -> None:
+    """The line records the ID the agent passed, never the file's path."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+
+    harness.gateway.call(_bearer(token), "other_attach", {"file": upload_id}, BASE_URL)
+
+    [line] = _audit_lines(harness)
+    assert line["arguments"] == {"file": upload_id}
+    assert line["upload"] is None
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param({"file": 5}, id="not-string"),
+        pytest.param({"title": "Q3"}, id="absent"),
+    ],
+)
+def test_an_upload_input_that_is_not_a_string_is_left_to_the_schema(
+    harness: Harness, arguments: dict[str, object]
+) -> None:
+    """Only a string resolves; any other value reaches the runner's input check."""
+    harness.gateway.call(
+        _bearer(_ops_token(harness)), "other_attach", arguments, BASE_URL
+    )
+
+    [call] = harness.runner.calls
+    assert call.uploads == {}
+
+
+def _unknown_upload(harness: Harness) -> str:
+    return UNKNOWN_UPLOAD
+
+
+def _foreign_upload(harness: Harness) -> str:
+    return _upload(harness, "ci-bot", "dev")
+
+
+def _unfilled_upload(harness: Harness) -> str:
+    return harness.uploads.create("ops-bot", "ops", MAX_LIVE_UPLOADS).upload_id
+
+
+def _expired_upload(harness: Harness) -> str:
+    upload_id = _upload(harness)
+    harness.clock.moment = MINTED_AT + UPLOAD_LIFETIME
+    return upload_id
+
+
+def _deleted_upload(harness: Harness) -> str:
+    upload_id = _upload(harness)
+    harness.uploads.delete("ops-bot", upload_id)
+    return upload_id
+
+
+def _malformed_upload(harness: Harness) -> str:
+    return "../../etc/passwd"
+
+
+@pytest.mark.parametrize(
+    "make_upload",
+    [
+        pytest.param(_unknown_upload, id="unknown"),
+        pytest.param(_foreign_upload, id="another-token-s"),
+        pytest.param(_unfilled_upload, id="no-file-yet"),
+        pytest.param(_expired_upload, id="expired"),
+        pytest.param(_deleted_upload, id="deleted"),
+        pytest.param(_malformed_upload, id="malformed"),
+    ],
+)
+def test_an_action_call_naming_an_upload_it_cannot_use_is_refused_before_its_cage(
+    harness: Harness, make_upload: Callable[[Harness], str]
+) -> None:
+    """The store's refusal reaches the caller and the line; nothing else runs."""
+    token = _ops_token(harness)
+    upload_id = make_upload(harness)
+
+    refusal = _call_refusal(harness, token, "other_attach", {"file": upload_id})
+
+    assert repr(upload_id) in refusal
+    assert harness.runner.calls == []
+    assert harness.provided.resolves == []
+    [line] = _audit_lines(harness)
+    assert line["refusal"] == refusal
+    assert line["arguments"] == {"file": upload_id}
+
+
+def test_an_action_call_gives_one_refusal_for_another_token_s_upload_and_an_unknown_one(
+    harness: Harness,
+) -> None:
+    """The caller cannot tell another token's upload from one that never existed."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness, "ci-bot", "dev")
+
+    foreign = _call_refusal(harness, token, "other_attach", {"file": upload_id})
+    harness.uploads.delete("ci-bot", upload_id)
+    unknown = _call_refusal(harness, token, "other_attach", {"file": upload_id})
+
+    assert foreign == unknown
+
+
+def test_an_unreadable_upload_store_refuses_an_action_call(harness: Harness) -> None:
+    """A store file that is not SQLite gives the fixed refusal before any cage."""
+    token = _ops_token(harness)
+    harness.uploads_path.write_bytes(NOT_SQLITE)
+
+    refusal = _call_refusal(harness, token, "other_attach", {"file": UNKNOWN_UPLOAD})
+
+    assert refusal == UPLOAD_STORE_REFUSAL
+    assert harness.runner.calls == []
