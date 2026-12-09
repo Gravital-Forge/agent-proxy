@@ -10,8 +10,9 @@ This file holds one entry per release, newest first.
   calling token, and an upload expires one hour after its creation, as
   [Uploads](docs/architecture.md#uploads) gives.
 - The config's new optional fields `uploads_enabled`, `max_upload_size`, and `max_live_uploads` turn
-  uploads on and bound them, as [Top-level fields](docs/reference.md#top-level-fields) gives. An
-  existing config loads unchanged, with uploads off.
+  uploads on and bound them, and `upload_base_url` gives the base of each upload's URL behind a TLS
+  front, as [Top-level fields](docs/reference.md#top-level-fields) gives. An existing config loads
+  unchanged, with uploads off.
 - A script action's manifest may name `upload_inputs`. The cage mounts each named upload read-only,
   and the script reads its path in place of the ID, as
   [An uploaded file](docs/writing-a-plugin.md#an-uploaded-file) gives.

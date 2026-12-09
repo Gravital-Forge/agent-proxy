@@ -558,6 +558,23 @@ def test_create_s_url_starts_with_the_address_the_client_reached(
     assert content["url"].startswith(f"{base_url}uploads/{content['upload_id']}/")
 
 
+def test_create_s_url_starts_with_the_configured_base_after_a_reload_sets_it(
+    served: Served,
+) -> None:
+    """upload_base_url in the config in force replaces the request's base URL."""
+    front = CONFIG.model_copy(
+        update={"upload_base_url": "https://front.example.com/agent-proxy/"}
+    )
+    served.live.reload(lambda: Snapshot(config=front, manifests=MANIFESTS, warnings=()))
+
+    result = _call(served.url, served.media_token, UPLOAD_CREATE_TOOL, {})
+
+    content = result.structured_content
+    assert content is not None
+    prefix = f"https://front.example.com/agent-proxy/uploads/{content['upload_id']}/"
+    assert re.fullmatch(re.escape(prefix) + "[A-Za-z0-9_-]{43}", content["url"])
+
+
 def test_no_log_output_carries_a_token(
     served: Served,
     capfd: pytest.CaptureFixture[str],

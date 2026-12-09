@@ -411,13 +411,15 @@ before the ID reaches the store or a path. The URL's secret is 256 random bits, 
 The store keeps the secret's SHA-256, never the secret, and compares a presented secret's digest in
 constant time.
 
-The URL is `<base>uploads/<upload_id>/<secret>`. `<base>` is the URL that the create's MCP request
-reached the instance at, built from the request's `Host` header. The agent reached the instance at
-that address, so its `PUT` does too. Behind a TLS front, that holds only for the front's address and
-not for its scheme, as [Reaching the instance](deployment.md#reaching-the-instance) gives. The route
-is plain HTTP on the instance's port, beside `/mcp`, and takes the method `PUT` alone. It takes no
-bearer token: the URL's secret is its only credential. A `PUT` whose secret verifies is audited
-under the token that created its upload, as [Audit](#audit) gives.
+The URL is `<base>uploads/<upload_id>/<secret>`. `<base>` is `upload_base_url` when the config in
+force at the create sets it. Otherwise it is the URL that the create's MCP request reached the
+instance at, built from the request's `Host` header. The agent reached the instance at that address,
+so its `PUT` does too. Behind a TLS front, that holds only for the front's address and not for its
+scheme, so a deployment behind one sets `upload_base_url`, as
+[Reaching the instance](deployment.md#reaching-the-instance) gives. The route is plain HTTP on the
+instance's port, beside `/mcp`, and takes the method `PUT` alone. It takes no bearer token: the
+URL's secret is its only credential. A `PUT` whose secret verifies is audited under the token that
+created its upload, as [Audit](#audit) gives.
 
 The URL stores one file. The route refuses a body over `max_upload_size` from its `Content-Length`,
 before it reads the body, and otherwise at the byte that passes the cap. The body goes to a

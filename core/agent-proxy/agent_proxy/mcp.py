@@ -33,6 +33,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from agent_proxy import plugins
 from agent_proxy.audit import AuditError, AuditRecord, AuditWriter, audit_refusal
 from agent_proxy.auth import TokenRecord, TokenStore, TokenStoreError
+from agent_proxy.config import InstanceConfig
 from agent_proxy.credentials import CredentialStore
 from agent_proxy.egress import Allowlist, EgressProxies, cage_network
 from agent_proxy.errors import ProxyError
@@ -339,7 +340,8 @@ class CallGateway:
 
         The self-check tool returns its report, and each upload tool its reply;
         every other tool runs a cage. base_url is the URL the request reached
-        the proxy at, ending in "/"; an upload's URL starts with it.
+        the proxy at, ending in "/"; an upload's URL starts with it unless the
+        config in force sets upload_base_url.
 
         Raises:
             CallRefusedError: the call is refused, or its audit line cannot be
@@ -413,24 +415,24 @@ class CallGateway:
                 written.
         """
         try:
-            created, max_bytes = self._create_upload(call, token)
+            created, config = self._create_upload(call, token)
         except ProxyError as error:
             self._refuse(call, token, error)
         self._write(call.upload_line(token, {"id": created.upload_id}))
         path = _UPLOAD_PATH.format(upload_id=created.upload_id, secret=created.secret)
         return {
             "upload_id": created.upload_id,
-            "url": f"{base_url}{path}",
+            "url": f"{config.upload_base_url or base_url}{path}",
             "expires_at": created.expires_at.isoformat(),
-            "max_bytes": max_bytes,
+            "max_bytes": config.max_upload_size,
         }
 
     def _create_upload(
         self, call: _Call, token: TokenRecord
-    ) -> tuple[CreatedUpload, int]:
+    ) -> tuple[CreatedUpload, InstanceConfig]:
         """Create an upload of the token, holding the snapshot in force in use.
 
-        Returns the upload and the largest file it takes.
+        Returns the upload and the config in force at its creation.
 
         Raises:
             CallRefusedError: uploads are not open for the token's scope, the
@@ -449,7 +451,7 @@ class CallGateway:
                 created = self._uploads.create(
                     token.name, token.scope, config.max_live_uploads
                 )
-            return created, config.max_upload_size
+            return created, config
 
     def _upload_delete_call(
         self, call: _Call, token: TokenRecord

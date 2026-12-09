@@ -13,11 +13,11 @@ refused, and so is a merge key (`<<`), because an explicit key overrides a merge
 trace. The top level is a mapping, and every mapping the format defines refuses a field it does not
 name.
 
-No field has a default except `provided_credentials`, `uploads_enabled`, `max_upload_size`, and
-`max_live_uploads`, a grant's `cidrs`, `timeout`, `memory`, and `env`, and a provided credential's
-`env`, `cidrs`, `max_age`, and `timeout`. There are no scope-level defaults and no layering between
-files. Each grant states its own fields, so a grant reads correctly on its own, and repetition
-across grants and across instances is accepted.
+No field has a default except `provided_credentials`, `uploads_enabled`, `max_upload_size`,
+`max_live_uploads`, and `upload_base_url`, a grant's `cidrs`, `timeout`, `memory`, and `env`, and a
+provided credential's `env`, `cidrs`, `max_age`, and `timeout`. There are no scope-level defaults
+and no layering between files. Each grant states its own fields, so a grant reads correctly on its
+own, and repetition across grants and across instances is accepted.
 
 ### Top-level fields
 
@@ -44,6 +44,13 @@ across grants and across instances is accepted.
   GiB. It has no floor.
 - `max_live_uploads` is optional, and defaults to `20`. It is the number of live uploads one token
   may hold at one time, filled or not. It is an integer of 1 or more, given as a number.
+- `upload_base_url` is optional. When it is set, each upload's URL begins with it, in place of the
+  URL that the create's MCP request reached the instance at, as
+  [The upload URL](architecture.md#the-upload-url) gives. It is an absolute URL whose scheme is
+  `http` or `https`, with a host, and with no query, fragment, or user information. It may hold a
+  path, for a front that serves the instance under a prefix. A trailing `/` makes no difference.
+  Each create reads it from the config in force. Set it to a TLS front's public URL, as
+  [Reaching the instance](deployment.md#reaching-the-instance) gives.
 
 ### A scope's grants
 

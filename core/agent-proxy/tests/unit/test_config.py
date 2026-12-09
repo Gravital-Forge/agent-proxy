@@ -281,6 +281,82 @@ def test_load_config_refuses_a_bad_uploads_flag_or_live_limit(
     )
 
 
+def test_load_config_leaves_upload_base_url_unset_by_default(tmp_path: Path) -> None:
+    """A config without upload_base_url loads with no base URL of its own."""
+    assert _load(tmp_path, _config()).upload_base_url is None
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        pytest.param(
+            "https://proxy.example.com", "https://proxy.example.com/", id="no-slash"
+        ),
+        pytest.param(
+            "https://proxy.example.com/", "https://proxy.example.com/", id="slash"
+        ),
+        pytest.param(
+            "https://front.example.com/agent-proxy",
+            "https://front.example.com/agent-proxy/",
+            id="path",
+        ),
+        pytest.param(
+            "https://front.example.com/agent-proxy/",
+            "https://front.example.com/agent-proxy/",
+            id="path-and-slash",
+        ),
+        pytest.param(
+            "http://10.0.0.5:8080", "http://10.0.0.5:8080/", id="http-address-port"
+        ),
+    ],
+)
+def test_load_config_reads_upload_base_url_ending_in_one_slash(
+    tmp_path: Path, base_url: str, expected: str
+) -> None:
+    """A base with or without a trailing slash loads as the same URL."""
+    assert _load(tmp_path, _config(upload_base_url=base_url)).upload_base_url == (
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        pytest.param("ftp://proxy.example.com/", id="other-scheme"),
+        pytest.param("proxy.example.com", id="no-scheme"),
+        pytest.param("/agent-proxy/", id="path-only"),
+        pytest.param("https://", id="no-host"),
+        pytest.param("https:///agent-proxy", id="empty-host"),
+        pytest.param("https://:8443/", id="port-without-host"),
+        pytest.param("https://proxy.example.com/?a=1", id="query"),
+        pytest.param("https://proxy.example.com/?", id="empty-query"),
+        pytest.param("https://proxy.example.com/#top", id="fragment"),
+        pytest.param("https://proxy.example.com/#", id="empty-fragment"),
+        pytest.param("https://bot@proxy.example.com/", id="user"),
+        pytest.param("https://bot:pw@proxy.example.com/", id="user-and-password"),
+        pytest.param("https://proxy.example.com:99999/", id="port-out-of-range"),
+        pytest.param("https://proxy.example.com:port/", id="port-not-a-number"),
+        pytest.param("https://proxy.example.com/a b", id="space"),
+        pytest.param("https://proxy.exa\nmple.com/", id="newline"),
+        pytest.param("", id="empty"),
+        pytest.param(8443, id="integer"),
+        pytest.param(None, id="null"),
+    ],
+)
+def test_load_config_refuses_a_bad_upload_base_url_naming_the_field(
+    tmp_path: Path, base_url: object
+) -> None:
+    """An upload_base_url that is no absolute http or https base fails the load once."""
+    error = _refusal(tmp_path, _config(upload_base_url=base_url))
+
+    assert error.errors == (
+        f"config file {str(tmp_path / 'config.yaml')!r}: "
+        "upload_base_url: upload_base_url must be an absolute http or https URL "
+        "with a host and no query, fragment, or user information, "
+        f"got {base_url!r}",
+    )
+
+
 def test_load_config_accepts_a_credential_outside_any_store(tmp_path: Path) -> None:
     """A grant may name any credential; the config load consults no store."""
     config = _load(tmp_path, _with_grant(credentials={"npm-token": {"env": "NPM"}}))
