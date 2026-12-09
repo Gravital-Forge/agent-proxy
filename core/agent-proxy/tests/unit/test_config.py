@@ -328,6 +328,7 @@ def test_load_config_reads_upload_base_url_ending_in_one_slash(
         pytest.param("https://", id="no-host"),
         pytest.param("https:///agent-proxy", id="empty-host"),
         pytest.param("https://:8443/", id="port-without-host"),
+        pytest.param("https://[::1/", id="unclosed-ipv6-host"),
         pytest.param("https://proxy.example.com/?a=1", id="query"),
         pytest.param("https://proxy.example.com/?", id="empty-query"),
         pytest.param("https://proxy.example.com/#top", id="fragment"),

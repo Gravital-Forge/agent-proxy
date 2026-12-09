@@ -414,8 +414,9 @@ constant time.
 The URL is `<base>uploads/<upload_id>/<secret>`. `<base>` is `upload_base_url` when the config in
 force at the create sets it. Otherwise it is the URL that the create's MCP request reached the
 instance at, built from the request's `Host` header. The agent reached the instance at that address,
-so its `PUT` does too. Behind a TLS front, that holds only for the front's address and not for its
-scheme, so a deployment behind one sets `upload_base_url`, as
+so its `PUT` does too. Behind a TLS front, that URL holds the scheme of the request as it reaches
+the instance, and holds the front's address only when the front passes the `Host` header unchanged.
+So a deployment behind a front sets `upload_base_url`, as
 [Reaching the instance](deployment.md#reaching-the-instance) gives. The route is plain HTTP on the
 instance's port, beside `/mcp`, and takes the method `PUT` alone. It takes no bearer token: the
 URL's secret is its only credential. A `PUT` whose secret verifies is audited under the token that
@@ -871,9 +872,10 @@ from the tree it is given.
   unencrypted.
 - An upload's URL works like a password until its upload holds a file: whoever holds the URL can
   store a file there, and the token's next call that names the upload reads that file. The URL
-  crosses the network in plain HTTP, and while curl runs, its command line holds the URL where other
-  users on the host can read it, unless the host hides other users' processes. The `sha256` of the
-  `PUT`'s answer lets the agent confirm that the stored file is its own.
+  crosses the network in plain HTTP when it begins `http://`, as it does behind a TLS front that
+  leaves `upload_base_url` unset. While curl runs, its command line holds the URL where other users
+  on the host can read it, unless the host hides other users' processes. The `sha256` of the `PUT`'s
+  answer lets the agent confirm that the stored file is its own.
 - Each token can hold `max_live_uploads` files of up to `max_upload_size` each on the service user's
   disk, and no limit bounds the sum across tokens. Upload files are not encrypted at rest.
 - A call's output returns when the call ends, never as it streams.
