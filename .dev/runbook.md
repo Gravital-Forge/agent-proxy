@@ -14,7 +14,7 @@ step again.
   to succeed. In a deployment runbook, it precedes the first step that pulls an image.
 - The image check is a `command` step:
   - Its packet file is `check-images.sh`: the script under "The script", copied verbatim and marked
-    executable.
+    executable. The step lists it in its `files` array: `"files": ["check-images.sh"]`.
   - Its command is `"$RUNBOOK_DIR/check-images.sh" Gravital-Forge/agent-proxy <tag>`, with `<tag>`
     the release's `vX.Y.Z` tag.
   - Its `outputMark` is `plain`.
@@ -32,6 +32,18 @@ step again.
 in `docs/architecture.md` under "Published images". It reads the digest references from the
 release's notes. It then fetches each manifest by digest with an anonymous GHCR pull token. It runs
 on bash 3.2, for macOS.
+
+It prints these lines, and exits 0 only when every line is `public:`:
+
+- `missing from the release notes: <name>` for an expected image with no digest reference there.
+- `public: <ref>` when the manifest fetch answers 200.
+- `not public: <ref>`, followed by the fix, only when GHCR says the package is private: the token
+  request answers with a `DENIED` error, or the manifest fetch answers 401 or 403.
+- `digest not found: <ref>` when the manifest fetch answers 404.
+- `unchecked (...): <ref>` for any other answer from the token request or the manifest fetch.
+- `cannot reach ghcr.io, so this image is unchecked: <ref>` when a request fails in transport.
+
+Only a private answer prints the fix, because making a package public cannot be undone.
 
 ```bash
 #!/usr/bin/env bash
@@ -87,31 +99,48 @@ for ref in $refs; do
   image=${image%@*}
   name=${image#*/}
   digest=${ref#*@}
-  # A private package answers the token request with 403 and an error body, so no -f here.
-  if ! answer=$(curl -sS "https://ghcr.io/token?scope=repository:$image:pull"); then
+  # A private package answers the token request with 403 and a DENIED body, so no -f here.
+  if ! answer=$(curl -sS -w '\n%{http_code}' \
+    "https://ghcr.io/token?scope=repository:$image:pull"); then
     echo "cannot reach ghcr.io, so this image is unchecked: $ref"
     status=1
     continue
   fi
   token=$(grep -o '"token": *"[^"]*"' <<<"$answer" | sed 's/.*"\([^"]*\)"$/\1/' || true)
-  code=none
-  if [ -n "$token" ] && ! code=$(curl -sS -o /dev/null -w '%{http_code}' \
+  if grep -q '"code" *: *"DENIED"' <<<"$answer"; then
+    code=denied
+  elif [ -z "$token" ]; then
+    echo "unchecked (no pull token, HTTP $(sed -n '$p' <<<"$answer")): $ref"
+    status=1
+    continue
+  elif ! code=$(curl -sS -o /dev/null -w '%{http_code}' \
     -H "Authorization: Bearer $token" -H "Accept: $accept" \
     "https://ghcr.io/v2/$image/manifests/$digest"); then
     echo "cannot reach ghcr.io, so this image is unchecked: $ref"
     status=1
     continue
   fi
-  if [ "$code" = 200 ]; then
-    echo "public: $ref"
-  else
-    echo "not public: $ref"
-    echo "  fix: open https://github.com/orgs/$owner/packages/container/$name/settings"
-    echo "  under Danger Zone, click Change visibility, choose Public, type $name, and confirm"
-    echo "  making a package public cannot be undone"
-    echo "  then run this step again"
-    status=1
-  fi
+  case $code in
+    200)
+      echo "public: $ref"
+      ;;
+    denied | 401 | 403)
+      echo "not public: $ref"
+      echo "  fix: open https://github.com/orgs/$owner/packages/container/$name/settings"
+      echo "  under Danger Zone, click Change visibility, choose Public, type $name, and confirm"
+      echo "  making a package public cannot be undone"
+      echo "  then run this step again"
+      status=1
+      ;;
+    404)
+      echo "digest not found: $ref"
+      status=1
+      ;;
+    *)
+      echo "unchecked (HTTP $code): $ref"
+      status=1
+      ;;
+  esac
 done
 
 exit "$status"
