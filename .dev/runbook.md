@@ -1,0 +1,115 @@
+# runbook binding
+
+Every agent-proxy release runbook and every agent-proxy deployment runbook carries one image check:
+a step that proves each image in the release's notes pulls from GHCR without a sign-in. When an
+image is private, the check's own output tells the operator how to make it public and to run the
+step again.
+
+## How to use it
+
+- A **release runbook** publishes an agent-proxy release. A **deployment runbook** installs
+  agent-proxy or upgrades an instance onto a release. Every one written under this project carries
+  the image check exactly once.
+- In a release runbook, the image check follows the step that waits for the release workflow's run
+  to succeed. In a deployment runbook, it precedes the first step that pulls an image.
+- The image check is a `command` step:
+  - Its packet file is `check-images.sh`: the script under "The script", copied verbatim and marked
+    executable.
+  - Its command is `"$RUNBOOK_DIR/check-images.sh" Gravital-Forge/agent-proxy <tag>`, with `<tag>`
+    the release's `vX.Y.Z` tag.
+  - Its `outputMark` is `plain`.
+  - Its expected outcome is one `public:` line per image, and exit status 0.
+- The script's output carries the fix for a private image, so the runbook holds the image check
+  alone and leaves making a package public to that output.
+- The script needs `bash`, `curl`, `grep`, `sed`, `sort`, and `tr`, which the laptop and every agent
+  host hold. It reads only public endpoints, so the step runs with no sign-in on either machine.
+- Before you change the script, dry-run the changed script against the latest published release.
+  Every image reports `public:` before the change lands here.
+
+## The script
+
+`check-images.sh <owner>/<repo> <tag>` derives the expected images from the tag's tree, by the rule
+in `docs/architecture.md` under "Published images". It reads the digest references from the
+release's notes. It then fetches each manifest by digest with an anonymous GHCR pull token. It runs
+on bash 3.2, for macOS.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: check-images.sh <owner>/<repo> <tag>" >&2
+  exit 2
+fi
+
+repo=$1
+tag=$2
+owner=${repo%%/*}
+namespace=$(tr '[:upper:]' '[:lower:]' <<<"$owner")
+api="https://api.github.com/repos/$repo"
+limit="anonymous GitHub API calls are limited to 60 an hour per IP address"
+
+if ! tree=$(curl -fsS "$api/git/trees/$tag?recursive=1"); then
+  echo "cannot read the tree of $repo at $tag: check the tag; $limit"
+  exit 1
+fi
+if grep -q '"truncated": *true' <<<"$tree"; then
+  echo "the tree of $repo at $tag is truncated, so the expected images are unknown"
+  exit 1
+fi
+if ! release=$(curl -fsS "$api/releases/tags/$tag"); then
+  echo "cannot read the release $tag of $repo: check that it is published; $limit"
+  exit 1
+fi
+
+plugins=$(grep -o '"path": *"plugins/[^/"]*/Dockerfile"' <<<"$tree" \
+  | sed 's|.*"plugins/\([^/"]*\)/Dockerfile"|\1|' || true)
+body=$(grep '"body":' <<<"$release" || true)
+refs=$(grep -o "ghcr\.io/$namespace/[a-z0-9._-]*@sha256:[0-9a-f]\{64\}" <<<"$body" \
+  | sort -u || true)
+
+status=0
+
+expected="agent-proxy agent-proxy-verifier"
+for plugin in $plugins; do
+  expected="$expected agent-proxy-plugin-$plugin"
+done
+for name in $expected; do
+  if ! grep -q "^ghcr\.io/$namespace/$name@" <<<"$refs"; then
+    echo "missing from the release notes: $name"
+    status=1
+  fi
+done
+
+accept="application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"
+for ref in $refs; do
+  image=${ref#ghcr.io/}
+  image=${image%@*}
+  name=${image#*/}
+  digest=${ref#*@}
+  # A private package answers the token request with 403 and an error body, so no -f here.
+  token=$(curl -sS "https://ghcr.io/token?scope=repository:$image:pull" \
+    | grep -o '"token": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' || true)
+  code=none
+  if [ -n "$token" ]; then
+    code=$(curl -sS -o /dev/null -w '%{http_code}' \
+      -H "Authorization: Bearer $token" -H "Accept: $accept" \
+      "https://ghcr.io/v2/$image/manifests/$digest" || true)
+  fi
+  if [ "$code" = 200 ]; then
+    echo "public: $ref"
+  else
+    echo "not public: $ref"
+    echo "  fix: open https://github.com/orgs/$owner/packages/container/$name/settings"
+    echo "  under Danger Zone, click Change visibility, choose Public, type $name, and confirm"
+    echo "  making a package public cannot be undone"
+    echo "  then run this step again"
+    status=1
+  fi
+done
+
+exit "$status"
+```
+
+Everything else resolves to the workspace root's `runbook` topic and the `runbook` skill: the
+service, the operator's machines, and how a runbook is prepared, dry-run, and handed over.
