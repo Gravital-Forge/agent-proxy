@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import shutil
 import signal
 import stat
@@ -1036,6 +1037,48 @@ def test_serve_runs_the_app_on_host_and_port_then_closes_the_instance(
     assert instance.started_with == (state, state.parent / "config.yaml", client)
     assert runs == [("127.0.0.1", 8765, instance.app, False)]
     assert instance.closed is True
+
+
+def test_serve_redacts_an_upload_secret_from_the_access_log_while_it_runs(
+    fake_instance: tuple[FakeInstance, mock.MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line logged to uvicorn.access while the server runs hides the secret."""
+    access = logging.getLogger("uvicorn.access")
+    messages: list[str] = []
+
+    def log_put() -> None:
+        access.info(
+            '%s - "%s %s HTTP/%s" %d',
+            "127.0.0.1:50000",
+            "PUT",
+            "/uploads/upl_x/hunter2",
+            "1.1",
+            201,
+        )
+
+    class Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            messages.append(record.getMessage())
+
+    handler = Collect()
+
+    def run(self: _Server, sockets: object = None) -> None:
+        # uvicorn.Config replaces the logger's handlers, so this one joins after it.
+        access.addHandler(handler)
+        log_put()
+
+    monkeypatch.setattr(_Server, "run", run)
+    try:
+        assert main(SERVE) == 0
+        log_put()
+    finally:
+        access.removeHandler(handler)
+
+    assert [message.split('"')[1] for message in messages] == [
+        "PUT /uploads/upl_x/[redacted] HTTP/1.1",
+        "PUT /uploads/upl_x/hunter2 HTTP/1.1",
+    ]
 
 
 def test_serve_prints_the_start_warnings_before_the_server_runs(

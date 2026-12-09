@@ -3,6 +3,7 @@
 import contextlib
 import json
 import logging
+import re
 import signal
 import sqlite3
 import threading
@@ -1323,6 +1324,33 @@ class Instance:
         for sweeper in self._sweepers:
             sweeper.stop()
         self._audit.close()
+
+
+class UploadSecretRedactor(logging.Filter):
+    """Replace the secret in an upload route's path on a uvicorn access record."""
+
+    _ROUTE = re.compile(
+        "^/"
+        + _UPLOAD_PATH.format_map({"upload_id": "(?P<id>[^/?]+)", "secret": "[^/?]+"})
+    )
+    _REDACTED = "/" + _UPLOAD_PATH.format_map(
+        {"upload_id": r"\g<id>", "secret": "[redacted]"}
+    )
+    _PATH_INDEX = 2
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Rewrite the path argument of a record that names the upload route."""
+        args = record.args
+        if isinstance(args, tuple) and len(args) > self._PATH_INDEX:
+            path = args[self._PATH_INDEX]
+            if isinstance(path, str):
+                redacted = self._ROUTE.sub(self._REDACTED, path, count=1)
+                record.args = (
+                    *args[: self._PATH_INDEX],
+                    redacted,
+                    *args[self._PATH_INDEX + 1 :],
+                )
+        return True
 
 
 class _Server(uvicorn.Server):
