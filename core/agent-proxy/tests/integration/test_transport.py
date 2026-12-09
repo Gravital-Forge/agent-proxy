@@ -1,14 +1,19 @@
 import asyncio
 import contextlib
+import hashlib
+import http.client
 import json
 import re
+import secrets
 import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from http import HTTPStatus
 from pathlib import Path
 from types import MappingProxyType
 
@@ -26,7 +31,7 @@ from fastmcp.server.http import StarletteWithLifespan
 
 from agent_proxy import audit, cli, egress, plugins
 from agent_proxy.auth import TokenStore
-from agent_proxy.mcp import Instance
+from agent_proxy.mcp import UPLOAD_CREATE_TOOL, UPLOAD_DELETE_TOOL, Instance
 from agent_proxy.plugins import Manifest
 from agent_proxy.selfcheck import SELF_CHECK_TOOL
 
@@ -35,11 +40,26 @@ UNKNOWN_TOKEN = "apx_" + "x" * 43
 UNAUTHENTICATED = "the bearer token is missing, unknown, revoked, or expired"
 EXAMPLE_COM = ("example.com",)
 FULL: Mapping[str, Sequence[str]] = MappingProxyType(
-    {"echo": (), "count": (), "fail": (), "sleep": EXAMPLE_COM}
+    {"echo": (), "count": (), "fail": (), "read_upload": (), "sleep": EXAMPLE_COM}
 )
 NARROW: Mapping[str, Sequence[str]] = MappingProxyType({"echo": ()})
 NO_PLUGINS: Mapping[str, str] = MappingProxyType({})
-FULL_TOOLS = [SELF_CHECK_TOOL, "test_count", "test_echo", "test_fail", "test_sleep"]
+UPLOAD_TOOLS = [UPLOAD_CREATE_TOOL, UPLOAD_DELETE_TOOL]
+FULL_TOOLS = [
+    SELF_CHECK_TOOL,
+    *UPLOAD_TOOLS,
+    "test_count",
+    "test_echo",
+    "test_fail",
+    "test_read_upload",
+    "test_sleep",
+]
+READ_UPLOAD_TOOL = "test_read_upload"
+UPLOAD_TARGET = "/run/agent-proxy/uploads/file"
+MIB = 2**20
+UPLOAD_BYTES = 4 * MIB + 12345
+UNKNOWN_UPLOAD_ID = "upl_" + "a" * 22
+PUT_SECONDS = 30
 SLEPT = {"exit_code": 0, "stdout": "", "stderr": ""}
 MAX_CAGES = 2
 OVERFLOW_BYTES = 300000
@@ -56,12 +76,22 @@ POLL_SECONDS = 0.2
 
 
 @dataclass(frozen=True)
+class _Uploads:
+    """The config's upload fields, named as the config names them."""
+
+    uploads_enabled: bool = True
+    max_upload_size: str = "25m"
+    max_live_uploads: int = 20
+
+
+@dataclass(frozen=True)
 class _Instance:
     url: str
     state_dir: Path
     config_path: Path
     agent_tree: Path
     plugin: str
+    uploads: _Uploads
     tokens: TokenStore
     full_token: str
     narrow_token: str
@@ -83,13 +113,21 @@ class _Instance:
             {"test": self.plugin, **extra_plugins},
             full,
             narrow,
+            self.uploads,
         )
+
+
+@pytest.fixture
+def uploads() -> _Uploads:
+    """The instance's upload fields; a test parametrizes uploads to set its own."""
+    return _Uploads()
 
 
 @pytest.fixture
 def instance(
     docker_client: DockerClient,
     pinned_plugin: str,
+    uploads: _Uploads,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[_Instance]:
@@ -97,7 +135,9 @@ def instance(
     agent_tree = tmp_path / "agent"
     (agent_tree / "overflow").mkdir(parents=True)
     config_path = tmp_path / "config.yaml"
-    _write_config(config_path, agent_tree, {"test": pinned_plugin}, FULL, NARROW)
+    _write_config(
+        config_path, agent_tree, {"test": pinned_plugin}, FULL, NARROW, uploads
+    )
     # ExitStack runs its callbacks last-registered first, and runs every one
     # even after an earlier one raised, then re-raises.
     with contextlib.ExitStack() as teardown:
@@ -122,6 +162,7 @@ def instance(
             config_path=config_path,
             agent_tree=agent_tree,
             plugin=pinned_plugin,
+            uploads=uploads,
             tokens=tokens,
             full_token=full_token,
             narrow_token=narrow_token,
@@ -134,12 +175,14 @@ def _write_config(
     pinned: Mapping[str, str],
     full: Mapping[str, Sequence[str]],
     narrow: Mapping[str, Sequence[str]],
+    uploads: _Uploads,
 ) -> None:
     """Write a config granting each scope the test actions mapped to their domains."""
     document = {
         "agent_tree": str(agent_tree),
         "overflow_dir": str(agent_tree / "overflow"),
         "max_cages": MAX_CAGES,
+        **asdict(uploads),
         "plugins": dict(pinned),
         "scopes": {
             "full": {"grants": _grants(full)},
@@ -216,6 +259,51 @@ def _refusal(url: str, token: str, tool: str, arguments: dict[str, object]) -> s
     return str(refused.value)
 
 
+def _create_upload(url: str, token: str) -> Mapping[str, object]:
+    """Create an upload as token and return the tool's reply."""
+    reply = _call(url, token, UPLOAD_CREATE_TOOL, {}).structured_content
+    assert reply is not None
+    return reply
+
+
+def _put(upload_url: str, body: bytes) -> tuple[int, bytes]:
+    """PUT body to upload_url; return the answer's status and body."""
+    parts = urllib.parse.urlsplit(upload_url)
+    connection = http.client.HTTPConnection(parts.netloc, timeout=PUT_SECONDS)
+    try:
+        connection.request("PUT", parts.path, body=body)
+        answer = connection.getresponse()
+        return answer.status, answer.read()
+    finally:
+        connection.close()
+
+
+def _put_declaring(upload_url: str, length: int) -> tuple[int, bytes]:
+    """Send a PUT that declares a body of length bytes and sends none of it.
+
+    The server refuses an over-cap length before it reads the body, so a
+    client still sending one could lose the answer to a reset.
+    """
+    parts = urllib.parse.urlsplit(upload_url)
+    connection = http.client.HTTPConnection(parts.netloc, timeout=PUT_SECONDS)
+    try:
+        connection.putrequest("PUT", parts.path)
+        connection.putheader("Content-Length", str(length))
+        connection.endheaders()
+        answer = connection.getresponse()
+        return answer.status, answer.read()
+    finally:
+        connection.close()
+
+
+def _no_upload(upload_id: str) -> str:
+    """Return the refusal for an upload ID the token holds no live upload under."""
+    return (
+        f"no live upload {upload_id!r} belongs to this token; it may never have"
+        " existed, or it expired or was deleted"
+    )
+
+
 def _joined[T](future: Future[T], seconds: float, what: str) -> T:
     """Return future's result, failing the test when it takes over seconds."""
     done, _ = wait([future], timeout=seconds)
@@ -256,7 +344,11 @@ def _wait_for_removal(client: DockerClient, name: str) -> None:
 
 
 def test_each_scope_lists_its_granted_tools(instance: _Instance) -> None:
-    """Full lists its four tools and narrow test_echo, each beside the self-check."""
+    """Each scope lists its granted tools beside the self-check.
+
+    Full grants test.read_upload, which takes an upload, so it lists both
+    upload tools too; narrow grants no such action and lists neither.
+    """
     assert _list(instance.url, instance.full_token) == FULL_TOOLS
     assert _list(instance.url, instance.narrow_token) == [SELF_CHECK_TOOL, "test_echo"]
 
@@ -462,3 +554,138 @@ def test_a_reload_that_hits_a_docker_error_keeps_the_config_in_force(
     errors = capsys.readouterr().err.splitlines()
     assert any(line.startswith(prefix) for line in errors), errors
     assert _list(instance.url, instance.full_token) == FULL_TOOLS
+
+
+@pytest.mark.parametrize(
+    "uploads", [pytest.param(_Uploads(uploads_enabled=False), id="uploads-off")]
+)
+def test_the_upload_tools_are_unlisted_with_uploads_off(instance: _Instance) -> None:
+    """Full still grants test.read_upload, and lists neither upload tool."""
+    assert _list(instance.url, instance.full_token) == [
+        tool for tool in FULL_TOOLS if tool not in UPLOAD_TOOLS
+    ]
+
+
+def test_an_uploaded_file_reaches_the_action_until_its_delete(
+    instance: _Instance,
+) -> None:
+    """A file over 4 MiB goes in by PUT and reaches the action whole at its mount.
+
+    After the delete, a call with the same ID is refused.
+    """
+    url, token = instance.url, instance.full_token
+    body = secrets.token_bytes(UPLOAD_BYTES)
+    sha256 = hashlib.sha256(body).hexdigest()
+    created = _create_upload(url, token)
+    upload_id = str(created["upload_id"])
+
+    status, answer = _put(str(created["url"]), body)
+
+    assert status == HTTPStatus.CREATED
+    assert json.loads(answer) == {
+        "upload_id": upload_id,
+        "bytes": UPLOAD_BYTES,
+        "sha256": sha256,
+        "expires_at": created["expires_at"],
+    }
+    read = _call(url, token, READ_UPLOAD_TOOL, {"file": upload_id})
+    assert read.structured_content == {
+        "path": UPLOAD_TARGET,
+        "bytes": UPLOAD_BYTES,
+        "sha256": sha256,
+    }
+    deleted = _call(url, token, UPLOAD_DELETE_TOOL, {"upload_id": upload_id})
+    assert deleted.structured_content == {"deleted": True}
+    assert _refusal(
+        url, token, READ_UPLOAD_TOOL, {"file": upload_id}
+    ) == PREFIX + _no_upload(upload_id)
+
+
+def test_a_second_put_to_an_upload_url_is_refused(instance: _Instance) -> None:
+    """The URL takes its first file and answers the second PUT with 409."""
+    created = _create_upload(instance.url, instance.full_token)
+    upload_url = str(created["url"])
+    upload_id = str(created["upload_id"])
+    first_status, _ = _put(upload_url, b"first")
+
+    second = _put(upload_url, b"second")
+
+    assert first_status == HTTPStatus.CREATED
+    assert second == (
+        HTTPStatus.CONFLICT,
+        f"{PREFIX}upload {upload_id!r} already holds a file; its URL takes one"
+        " file\n".encode(),
+    )
+
+
+@pytest.mark.parametrize(
+    "uploads", [pytest.param(_Uploads(max_upload_size="1m"), id="cap-1m")]
+)
+def test_a_put_over_the_upload_cap_is_refused_and_leaves_no_file(
+    instance: _Instance,
+) -> None:
+    """A PUT declaring one byte over 1 MiB gets 413; the upload still holds no file."""
+    url, token = instance.url, instance.full_token
+    created = _create_upload(url, token)
+    upload_id = str(created["upload_id"])
+
+    refused = _put_declaring(str(created["url"]), MIB + 1)
+
+    assert refused == (
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        f"{PREFIX}the upload body of {MIB + 1} bytes passes the limit of {MIB}"
+        " bytes\n".encode(),
+    )
+    assert (
+        _refusal(url, token, READ_UPLOAD_TOOL, {"file": upload_id})
+        == f"{PREFIX}upload {upload_id!r} holds no file yet; send the file to its"
+        " URL first"
+    )
+
+
+def test_another_token_s_upload_is_refused_as_an_unknown_one(
+    instance: _Instance,
+) -> None:
+    """A second token's call and delete with full-bot's ID get the unknown-ID refusal.
+
+    The refused delete leaves the upload, so its owner's call still reads it.
+    """
+    url, owner = instance.url, instance.full_token
+    other = instance.tokens.mint("other-bot", "full", None)
+    created = _create_upload(url, owner)
+    upload_id = str(created["upload_id"])
+    _put(str(created["url"]), b"owned")
+
+    unknown = _refusal(url, other, READ_UPLOAD_TOOL, {"file": UNKNOWN_UPLOAD_ID})
+    call = _refusal(url, other, READ_UPLOAD_TOOL, {"file": upload_id})
+    delete = _refusal(url, other, UPLOAD_DELETE_TOOL, {"upload_id": upload_id})
+
+    assert unknown == PREFIX + _no_upload(UNKNOWN_UPLOAD_ID)
+    assert call == delete == PREFIX + _no_upload(upload_id)
+    read = _call(url, owner, READ_UPLOAD_TOOL, {"file": upload_id})
+    assert read.structured_content == {
+        "path": UPLOAD_TARGET,
+        "bytes": len(b"owned"),
+        "sha256": hashlib.sha256(b"owned").hexdigest(),
+    }
+
+
+@pytest.mark.parametrize(
+    "uploads", [pytest.param(_Uploads(max_live_uploads=1), id="one-live")]
+)
+def test_a_token_at_its_live_upload_limit_is_refused_until_a_delete(
+    instance: _Instance,
+) -> None:
+    """Under a limit of 1, a second create is refused; a delete frees the slot."""
+    url, token = instance.url, instance.full_token
+    first = _create_upload(url, token)
+
+    refused = _refusal(url, token, UPLOAD_CREATE_TOOL, {})
+    _call(url, token, UPLOAD_DELETE_TOOL, {"upload_id": first["upload_id"]})
+    second = _create_upload(url, token)
+
+    assert refused == (
+        f"{PREFIX}token 'full-bot' holds 1 live uploads, and the limit is 1;"
+        " delete one or wait for one to expire"
+    )
+    assert second["upload_id"] != first["upload_id"]

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+input=$(cat)
+path=$(printf '%s' "$input" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
+wait_seconds=$(printf '%s' "$input" | sed -n 's/.*"wait_seconds":\([0-9]*\).*/\1/p')
+sleep "${wait_seconds:-0}"
+bytes=$(wc -c < "$path" | tr -d ' ')
+sha256=$(sha256sum "$path" | cut -d ' ' -f 1)
+printf '{"path": "%s", "bytes": %s, "sha256": "%s"}\n' "$path" "$bytes" "$sha256"

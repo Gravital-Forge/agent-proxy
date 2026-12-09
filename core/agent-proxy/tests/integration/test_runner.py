@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import secrets
 import shlex
@@ -8,8 +9,9 @@ import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 from docker import DockerClient
@@ -31,6 +33,7 @@ from agent_proxy.runner import (
     Outcome,
     RootError,
 )
+from agent_proxy.uploads import UploadStore
 
 MANIFEST = parse_manifest(
     (Path(__file__).parent.parent / "test-plugin" / "manifest.json").read_bytes()
@@ -85,6 +88,16 @@ WARMUP_CALLS = 3
 TIMED_CALLS = 30
 PAIR_SLEEP_SECONDS = 2
 CREDENTIAL_FILE = "/run/credentials/second"
+READ_UPLOAD = MANIFEST.actions["read_upload"]
+NO_UPLOADS: Mapping[str, str] = MappingProxyType({})
+UPLOAD_TARGET = f"{runner.UPLOADS_MOUNT}/file"
+UPLOAD_OWNER = "upload-bot"
+UPLOAD_SCOPE = "uploads"
+UPLOAD_BYTES = 2 * 2**20 + 7
+UPLOAD_WAIT_SECONDS = 3
+CAGE_START_SECONDS = 30
+CALL_SECONDS = 60
+POLL_SECONDS = 0.2
 
 
 @dataclass(frozen=True)
@@ -101,6 +114,7 @@ class _Cages:
         arguments: Mapping[str, object],
         grant: Grant,
         max_cages: int = DEFAULT_MAX_CAGES,
+        uploads: Mapping[str, str] = NO_UPLOADS,
     ) -> CageCall:
         return CageCall(
             call_id=new_call_id(),
@@ -111,6 +125,7 @@ class _Cages:
             network=CageNetwork(name=self.network, environment={}),
             overflow_dir=str(self.overflow_dir),
             max_cages=max_cages,
+            uploads=uploads,
         )
 
     def run(
@@ -242,6 +257,26 @@ def _run_pair(cages: _Cages, max_cages: int) -> float:
     elapsed = time.monotonic() - started
     assert [outcome.exit_code for outcome in outcomes] == [0, 0]
     return elapsed
+
+
+def _filled_upload(store: UploadStore, body: bytes) -> str:
+    """Create an upload in store, fill it with body, and return its ID."""
+    created = store.create(UPLOAD_OWNER, UPLOAD_SCOPE, 1)
+    writer = store.open_fill(created.upload_id, created.secret, len(body))
+    writer.write(body)
+    writer.commit()
+    return created.upload_id
+
+
+def _wait_for_running_cage(client: DockerClient) -> None:
+    """Return once a labelled cage is running."""
+    labels = [runner.CAGE_LABEL, "agent-proxy.test=1"]
+    deadline = time.monotonic() + CAGE_START_SECONDS
+    while time.monotonic() < deadline:
+        if client.containers.list(filters={"label": labels}, ignore_removed=True):
+            return
+        time.sleep(POLL_SECONDS)
+    pytest.fail(f"no cage ran within {CAGE_START_SECONDS} seconds")
 
 
 def test_an_unmounted_sibling_of_a_root_is_absent(
@@ -576,3 +611,74 @@ def test_an_action_the_image_lacks_fails_to_start(
         cages.run(action, {}, _grant())
 
     assert labelled_containers() == []
+
+
+def test_a_cage_cannot_write_to_its_upload_file(cages: _Cages, tmp_path: Path) -> None:
+    """An append and a truncate of the mounted upload both fail; the host file holds."""
+    upload = tmp_path / "upload"
+    upload.write_bytes(b"original\n")
+    target = shlex.quote(UPLOAD_TARGET)
+    script = (
+        f"if (echo x >> {target}) 2>/dev/null; "
+        "then echo append=written; else echo append=refused; fi; "
+        f"if (: > {target}) 2>/dev/null; "
+        "then echo truncate=written; else echo truncate=refused; fi"
+    )
+    call = cages.call(_shell(script), {}, _grant(), uploads={"file": str(upload)})
+
+    outcome = cages.runner.run(call)
+
+    assert outcome.content["stdout"] == "append=refused\ntruncate=refused\n"
+    assert upload.read_bytes() == b"original\n"
+
+
+def test_a_call_whose_upload_file_is_gone_fails_to_start(
+    cages: _Cages,
+    tmp_path: Path,
+    labelled_containers: Callable[[], list[Container]],
+) -> None:
+    """Docker refuses to bind an absent upload file; the runner raises a start error."""
+    gone = tmp_path / "gone"
+    call = cages.call(
+        READ_UPLOAD,
+        {"file": "upl_" + "a" * 22},
+        _grant(),
+        uploads={"file": str(gone)},
+    )
+
+    with pytest.raises(CageStartError, match=str(gone)):
+        cages.runner.run(call)
+
+    assert labelled_containers() == []
+
+
+def test_a_cage_reads_the_whole_upload_the_store_deletes_while_it_runs(
+    cages: _Cages, docker_client: DockerClient, tmp_path: Path
+) -> None:
+    """A delete unlinks the file mid-call; the cage's mount still holds every byte."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    store = UploadStore(state_dir, lambda: datetime.now(UTC))
+    body = secrets.token_bytes(UPLOAD_BYTES)
+    upload_id = _filled_upload(store, body)
+    path = store.resolve(UPLOAD_OWNER, upload_id)
+    call = cages.call(
+        READ_UPLOAD,
+        {"file": upload_id, "wait_seconds": UPLOAD_WAIT_SECONDS},
+        _grant(),
+        uploads={"file": str(path)},
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(cages.runner.run, call)
+        _wait_for_running_cage(docker_client)
+        store.delete(UPLOAD_OWNER, upload_id)
+        assert not path.exists()
+        assert not running.done()
+        outcome = running.result(timeout=CALL_SECONDS)
+
+    assert outcome.content == {
+        "path": UPLOAD_TARGET,
+        "bytes": UPLOAD_BYTES,
+        "sha256": hashlib.sha256(body).hexdigest(),
+    }
