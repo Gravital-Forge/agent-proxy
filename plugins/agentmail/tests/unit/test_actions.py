@@ -700,6 +700,17 @@ def test_a_read_refuses_an_inbox_outside_the_grant_before_any_request(
     assert agentmail.seen == []
 
 
+@pytest.mark.parametrize("thread_id", [".", ".."])
+def test_thread_get_refuses_an_id_that_cannot_be_a_segment_before_any_request(
+    agentmail: FakeAgentMail, thread_id: str
+) -> None:
+    """A thread id of a dot segment is refused, and nothing is sent."""
+    assert _call("thread_get", {"inbox": INBOX, "thread_id": thread_id}) == _refusal(
+        f"'{thread_id}' cannot be a path segment"
+    )
+    assert agentmail.seen == []
+
+
 def test_thread_get_returns_the_thread_and_its_messages(
     agentmail: FakeAgentMail,
 ) -> None:
