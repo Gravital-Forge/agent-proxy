@@ -84,8 +84,9 @@ Copy `examples/instance.yaml`, and edit the copy:
 4. Under `scopes`, give each grant the agent needs. Each plugin's README gives the `env` settings
    its grants need: [git](../plugins/git/README.md#a-grant),
    [github](../plugins/github/README.md#a-grant),
-   [hcp-terraform](../plugins/hcp-terraform/README.md#a-grant), and
-   [neon](../plugins/neon/README.md#a-grant).
+   [hcp-terraform](../plugins/hcp-terraform/README.md#a-grant),
+   [neon](../plugins/neon/README.md#a-grant), and
+   [agentmail](../plugins/agentmail/README.md#a-grant).
 5. Under `provided_credentials`, give each credential that a provider fetches in place of a stored
    value, and name it in the grants that use it. The github-app plugin's
    [A provided credential](../plugins/github-app/README.md#a-provided-credential) gives an entry
