@@ -1,5 +1,7 @@
+import errno
 import hashlib
 import logging
+import os
 import re
 import sqlite3
 import stat
@@ -10,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 from unittest import mock
 
 import pytest
@@ -510,6 +513,40 @@ def test_commit_whose_rename_fails_rolls_back(
         mock.patch.object(Path, "replace", side_effect=PermissionError),
         pytest.raises(PermissionError),
     ):
+        writer.commit()
+
+    assert list(uploads_dir.iterdir()) == []
+    _fill(store, upload)
+
+
+class _FullDiskFile:
+    """A file whose close flushes and closes, then fails as a full disk does."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        """Wrap file."""
+        self._file = file
+
+    def write(self, chunk: bytes) -> int:
+        """Write chunk to the wrapped file."""
+        return self._file.write(chunk)
+
+    def close(self) -> None:
+        """Close the wrapped file, then raise ENOSPC."""
+        self._file.close()
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+def test_commit_whose_final_flush_fails_leaves_no_file(
+    store: UploadStore, uploads_dir: Path
+) -> None:
+    """A close error passes out, no temporary file remains, the upload stays empty."""
+    upload = _create(store)
+    real_fdopen = os.fdopen
+    with mock.patch("os.fdopen", lambda fd, mode: _FullDiskFile(real_fdopen(fd, mode))):
+        writer = store.open_fill(upload.upload_id, upload.secret, MAX_BYTES)
+    writer.write(b"no room")
+
+    with pytest.raises(OSError, match="No space"):
         writer.commit()
 
     assert list(uploads_dir.iterdir()) == []

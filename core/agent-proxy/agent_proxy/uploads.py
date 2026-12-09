@@ -97,6 +97,7 @@ class UploadStore:
 
         Raises:
             UploadError: the token already holds max_live unexpired uploads.
+            sqlite3.Error: the database cannot be read or written.
         """
         upload_id = "upl_" + secrets.token_urlsafe(16)
         secret = secrets.token_urlsafe(32)
@@ -132,6 +133,8 @@ class UploadStore:
             UploadNotFoundError: the ID fails the pattern, or no live upload
                 has it, or the secret is not the upload's.
             UploadFilledError: the upload already holds a file.
+            OSError: the temporary file cannot be created.
+            sqlite3.Error: the database cannot be read.
         """
         record = self._live_record(upload_id)
         if record is None or not hmac.compare_digest(
@@ -157,6 +160,7 @@ class UploadStore:
         Raises:
             UploadNotFoundError: the ID fails the pattern, or no live upload of
                 the token has it, or the upload holds no file yet.
+            sqlite3.Error: the database cannot be read.
         """
         record = self._live_record(upload_id)
         if record is None or record.token_name != token_name:
@@ -174,6 +178,8 @@ class UploadStore:
         Raises:
             UploadNotFoundError: the ID fails the pattern, or no live upload of
                 the token has it.
+            OSError: the file cannot be removed; the record is already gone.
+            sqlite3.Error: the database cannot be read or written.
         """
         if not _is_upload_id(upload_id):
             raise _not_owned(upload_id)
@@ -188,7 +194,11 @@ class UploadStore:
         _remove(self._directory / upload_id)
 
     def owner(self, upload_id: str) -> tuple[str, str] | None:
-        """Return the token name and scope of a live upload, or None."""
+        """Return the token name and scope of a live upload, or None.
+
+        Raises:
+            sqlite3.Error: the database cannot be read.
+        """
         record = self._live_record(upload_id)
         if record is None:
             return None
@@ -242,6 +252,7 @@ class UploadStore:
             UploadNotFoundError: the upload is gone or expired, or the
                 writer's temporary file is gone.
             OSError: the rename fails; the record stays without a file.
+            sqlite3.Error: the database cannot be read or written.
         """
         upload_id = writer.upload_id
         now = _format_time(self._now())
@@ -333,6 +344,7 @@ class UploadWriter:
         Raises:
             UploadTooLargeError: the body passes max_bytes; the temporary file
                 is removed.
+            OSError: the chunk cannot be written.
         """
         self._size += len(chunk)
         if self._size > self._max_bytes:
@@ -346,16 +358,17 @@ class UploadWriter:
     def commit(self) -> FilledUpload:
         """Store the body as the upload's file, and return its size and SHA-256.
 
-        The temporary file is removed on every refusal.
+        The temporary file is removed on every failure.
 
         Raises:
             UploadFilledError: another writer filled the upload first.
             UploadNotFoundError: the upload expired or was deleted, or its
                 temporary file was swept.
-            OSError: the file cannot be moved into place.
+            OSError: the file cannot be flushed or moved into place.
+            sqlite3.Error: the database cannot be read or written.
         """
-        self._file.close()
         try:
+            self._file.close()
             return self._store._fill(self, self._size, self._sha256.hexdigest())
         finally:
             _remove(self.part)
