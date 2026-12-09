@@ -186,6 +186,7 @@ def test_thread_get_returns_the_thread_and_its_messages(
     """A thread read returns the thread's subject and its messages, oldest first."""
     outcome = run_action("thread_get", {"inbox": GRANTED_INBOX, "thread_id": THREAD_ID})
 
+    assert outcome.content["exit_code"] == 0, outcome.content
     assert outcome.content["thread_id"] == THREAD_ID
     assert outcome.content["subject"] == "Status report"
     messages = outcome.content["messages"]
