@@ -412,10 +412,11 @@ constant time.
 
 The URL is `<base>uploads/<upload_id>/<secret>`. `<base>` is the URL that the create's MCP request
 reached the instance at, built from the request's `Host` header. The agent reached the instance at
-that address, so its `PUT` does too. The route is plain HTTP on the instance's port, beside `/mcp`,
-and takes the method `PUT` alone. It takes no bearer token: the URL's secret is its only credential.
-A `PUT` whose secret verifies is audited under the token that created its upload, as [Audit](#audit)
-gives.
+that address, so its `PUT` does too. Behind a TLS front, that holds only for the front's address and
+not for its scheme, as [Reaching the instance](deployment.md#reaching-the-instance) gives. The route
+is plain HTTP on the instance's port, beside `/mcp`, and takes the method `PUT` alone. It takes no
+bearer token: the URL's secret is its only credential. A `PUT` whose secret verifies is audited
+under the token that created its upload, as [Audit](#audit) gives.
 
 The URL stores one file. The route refuses a body over `max_upload_size` from its `Content-Length`,
 before it reads the body, and otherwise at the byte that passes the cap. The body goes to a
@@ -552,13 +553,15 @@ The call that needed the value writes its own line, as every call does. When a r
 written, its value is neither cached nor used, and the call that started the run is refused with the
 audit refusal of the run's call ID.
 
-Each call of an upload tool writes one line, with the tool's name as its `action`, and with no exit
-code and no output sizes. A create or a delete that ran holds `{"id": "<upload_id>"}` as its
-`upload`. A call of an action that names an upload holds the ID in `arguments` as the agent passed
-it, never the mounted path.
+Each call of an upload tool with a verified token writes one line, with the tool's name as its
+`action`, and with no exit code and no output sizes. A create or a delete that ran holds
+`{"id": "<upload_id>"}` as its `upload`. A call of an action that names an upload holds the ID in
+`arguments` as the agent passed it, never the mounted path.
 
-Each `PUT` to an upload URL writes one line too, with `agent-proxy_upload_put` as its `action` and
-`{"upload_id": "<upload_id>"}` as its `arguments`. A `PUT` that stored its file holds
+A `PUT` to an upload URL writes a line too, with `agent-proxy_upload_put` as its `action`. A `PUT`
+whose secret verifies writes one line, with `{"upload_id": "<upload_id>"}` as its `arguments`. A
+`PUT` refused before its secret verifies is audited under the 60-second rule, as the list below
+gives. A `PUT` that stored its file holds
 `{"id": "<upload_id>", "bytes": <size>, "sha256": "<hex digest>"}` as its `upload`.
 
 - A `PUT` whose secret verifies is audited under the token name and scope that its upload's record

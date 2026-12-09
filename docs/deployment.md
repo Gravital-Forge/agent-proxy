@@ -347,7 +347,15 @@ So put the instance behind a TLS front, which must:
 - forward to the instance's bind address on a private interface, so that the front is the only path
   in;
 - pass the `Authorization` header unchanged;
-- not buffer responses, because the Streamable HTTP transport streams them.
+- not buffer responses, because the Streamable HTTP transport streams them;
+- when uploads are on, pass the `Host` header unchanged, forward each `PUT` under `/uploads/` beside
+  `/mcp`, and take a request body up to `max_upload_size`.
+
+The instance builds an upload's URL from the `Host` header and the scheme of the request as it
+reaches the instance, as [The upload URL](architecture.md#the-upload-url) gives. The instance trusts
+a front's `X-Forwarded-Proto` header only from `127.0.0.1` inside its container, uvicorn's default,
+so behind a TLS front an upload's URL begins `http://`. The agent's `PUT` then reaches the front in
+plain HTTP, or fails where the front serves HTTPS alone.
 
 An encrypted network, such as a tailnet, serves in place of a front: provision with `--bind` set to
 the host's address on that network. Never bind `0.0.0.0` or `::` without a front or such a network,
