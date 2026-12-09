@@ -88,13 +88,19 @@ for ref in $refs; do
   name=${image#*/}
   digest=${ref#*@}
   # A private package answers the token request with 403 and an error body, so no -f here.
-  token=$(curl -sS "https://ghcr.io/token?scope=repository:$image:pull" \
-    | grep -o '"token": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' || true)
+  if ! answer=$(curl -sS "https://ghcr.io/token?scope=repository:$image:pull"); then
+    echo "cannot reach ghcr.io, so this image is unchecked: $ref"
+    status=1
+    continue
+  fi
+  token=$(grep -o '"token": *"[^"]*"' <<<"$answer" | sed 's/.*"\([^"]*\)"$/\1/' || true)
   code=none
-  if [ -n "$token" ]; then
-    code=$(curl -sS -o /dev/null -w '%{http_code}' \
-      -H "Authorization: Bearer $token" -H "Accept: $accept" \
-      "https://ghcr.io/v2/$image/manifests/$digest" || true)
+  if [ -n "$token" ] && ! code=$(curl -sS -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $token" -H "Accept: $accept" \
+    "https://ghcr.io/v2/$image/manifests/$digest"); then
+    echo "cannot reach ghcr.io, so this image is unchecked: $ref"
+    status=1
+    continue
   fi
   if [ "$code" = 200 ]; then
     echo "public: $ref"
