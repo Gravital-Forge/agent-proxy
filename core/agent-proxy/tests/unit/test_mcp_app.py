@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
 import pytest
@@ -38,6 +39,7 @@ from agent_proxy.mcp import (
     UPLOAD_DELETE_TOOL,
     UPLOAD_PUT_ACTION,
     CallGateway,
+    PutRefusedError,
     UploadPut,
     build_app,
 )
@@ -46,7 +48,7 @@ from agent_proxy.providers import ProvidedCredentials
 from agent_proxy.reload import LiveConfig, Snapshot
 from agent_proxy.runner import CageCall, CageTimeoutError, InputError, Outcome
 from agent_proxy.selfcheck import SELF_CHECK_TOOL, CheckEntry, CheckReport
-from agent_proxy.uploads import UPLOAD_LIFETIME, UploadStore, UploadWriter
+from agent_proxy.uploads import UPLOAD_LIFETIME, UploadStore
 
 WAIT_SECONDS = 10
 AGENT_TREE = "/srv/agents/alpha"
@@ -246,6 +248,7 @@ class Served:
     uploads: UploadStore
     uploads_clock: ShiftedClock
     uploads_path: Path
+    gateway: CallGateway
 
 
 @contextlib.contextmanager
@@ -310,6 +313,7 @@ def served(tmp_path: Path) -> Iterator[Served]:
             uploads,
             uploads_clock,
             tmp_path / "uploads.sqlite3",
+            gateway,
         )
 
 
@@ -1073,6 +1077,60 @@ def test_a_put_the_client_cuts_off_frees_its_upload(
     assert _put(minted.url).status == 201
 
 
+def test_a_cut_off_put_whose_file_cannot_close_still_frees_its_upload(
+    served: Served, written: list[bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its body is discarded, so the failed flush loses nothing; the cut is audited."""
+    minted = _mint(served)
+    with monkeypatch.context() as patch:
+        _on_a_full_disk(patch, writes=True)
+        put = ChunkedPut(minted.url)
+        put.send(b"cut")
+        _wait_for_written(written, b"cut")
+
+        put.cut_off()
+
+        _wait_until(lambda: len(_put_lines(served)) == 1)
+    [line] = _put_lines(served)
+    refusal = "the request ended before its body did"
+    assert _pinned(line) == _verified_line(minted.upload_id, refusal)
+    assert _parts(served) == []
+    assert _put(minted.url).status == 201
+
+
+def test_closing_a_put_that_has_not_ended_frees_its_upload_with_no_line(
+    served: Served,
+) -> None:
+    """A request cut by cancellation ends its put this way."""
+    minted = _mint(served)
+    put = served.gateway.open_put(minted.upload_id, minted.secret, None)
+    put.write(b"cut")
+
+    put.close()
+
+    assert _parts(served) == []
+    assert _put_lines(served) == []
+    assert _put(minted.url).status == 201
+
+
+def test_closing_a_put_that_has_ended_keeps_the_next_put_s_slot(
+    served: Served,
+) -> None:
+    """A put frees its upload once, so a later PUT stays the one in flight."""
+    minted = _mint(served)
+    ended = served.gateway.open_put(minted.upload_id, minted.secret, None)
+    with pytest.raises(PutRefusedError):
+        ended.write(b"x" * (MAX_UPLOAD_BYTES + 1))
+    in_flight = served.gateway.open_put(minted.upload_id, minted.secret, None)
+
+    ended.close()
+
+    with pytest.raises(PutRefusedError) as caught:
+        served.gateway.open_put(minted.upload_id, minted.secret, None)
+    assert caught.value.status == 409
+    in_flight.close()
+
+
 def test_a_put_to_an_unreadable_upload_store_answers_500(served: Served) -> None:
     """A store that is not SQLite refuses with its fixed text, before verification."""
     minted = _mint(served)
@@ -1088,17 +1146,43 @@ def test_a_put_to_an_unreadable_upload_store_answers_500(served: Served) -> None
     )
 
 
+class FullDiskFile:
+    """A temporary upload file on a full disk: its close fails, and its writes may."""
+
+    def __init__(self, file: BinaryIO, *, writes: bool) -> None:
+        """Wrap file; each write fails unless writes is true."""
+        self._file = file
+        self._writes = writes
+
+    def write(self, chunk: bytes) -> int:
+        """Write chunk to the wrapped file, or fail as a full disk does."""
+        if not self._writes:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return self._file.write(chunk)
+
+    def close(self) -> None:
+        """Close the wrapped file, then fail as a flush to a full disk does."""
+        self._file.close()
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+def _on_a_full_disk(patch: pytest.MonkeyPatch, *, writes: bool) -> None:
+    """Make each temporary upload file opened from now a FullDiskFile."""
+    fdopen = os.fdopen
+    patch.setattr(
+        "agent_proxy.uploads.os.fdopen",
+        lambda fd, mode: FullDiskFile(fdopen(fd, mode), writes=writes),
+    )
+
+
 def test_a_chunk_that_cannot_be_written_answers_500_and_frees_the_upload(
     served: Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The temporary file goes, and a later PUT is not refused as in flight."""
+    """The temporary file goes, though its close fails too; a later PUT lands."""
     minted = _mint(served)
 
-    def fail(self: UploadWriter, chunk: bytes) -> None:
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-
     with monkeypatch.context() as patch:
-        patch.setattr(UploadWriter, "write", fail)
+        _on_a_full_disk(patch, writes=False)
         answer = _put(minted.url)
 
     assert answer.status == 500

@@ -560,6 +560,22 @@ def test_commit_whose_final_flush_fails_leaves_no_file(
     _fill(store, upload)
 
 
+def test_abort_whose_close_fails_still_removes_the_temporary_file(
+    store: UploadStore, uploads_dir: Path
+) -> None:
+    """The close error passes out, and no temporary file remains."""
+    upload = _create(store)
+    real_fdopen = os.fdopen
+    with mock.patch("os.fdopen", lambda fd, mode: _FullDiskFile(real_fdopen(fd, mode))):
+        writer = store.open_fill(upload.upload_id, upload.secret, MAX_BYTES)
+    writer.write(b"no room")
+
+    with pytest.raises(OSError, match="No space"):
+        writer.abort()
+
+    assert list(uploads_dir.iterdir()) == []
+
+
 def test_resolve_returns_the_host_path_of_a_filled_upload(
     store: UploadStore, uploads_dir: Path
 ) -> None:

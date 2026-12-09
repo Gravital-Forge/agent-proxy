@@ -379,9 +379,15 @@ class UploadWriter:
             _remove(self.part)
 
     def abort(self) -> None:
-        """Close and remove the temporary file, for a body that ends in an error."""
-        self._file.close()
-        _remove(self.part)
+        """Close and remove the temporary file, for a body that ends in an error.
+
+        Raises:
+            OSError: the file cannot be closed; it is removed all the same.
+        """
+        try:
+            self._file.close()
+        finally:
+            _remove(self.part)
 
 
 def _is_upload_id(upload_id: str) -> bool:

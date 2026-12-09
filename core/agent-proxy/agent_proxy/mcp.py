@@ -949,9 +949,9 @@ class UploadPut:
     """One PUT whose secret verified, its body on the way into its upload's file.
 
     Each method is synchronous, so the route runs each on a worker thread.
-    The put ends at its commit, at its abort, or at a write that fails; at
-    its end it writes its one audit line and frees its upload for the next
-    PUT.
+    The put ends at its commit, at its abort, at a write that fails, or at
+    its close. At its end it frees its upload for the next PUT, once, and
+    every end but a close writes its one audit line.
     """
 
     def __init__(
@@ -971,6 +971,7 @@ class UploadPut:
         self._writer = writer
         self._write_line = write_line
         self._release = release
+        self._ended = False
 
     def write(self, chunk: bytes) -> None:
         """Write chunk to the upload's temporary file.
@@ -986,7 +987,7 @@ class UploadPut:
                 PutRefusedError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, str(error)), error
             )
         except OSError as error:
-            self._writer.abort()
+            self._discard()
             self._refuse(_put_store_failed(), error)
 
     def commit(self) -> dict[str, object]:
@@ -1005,7 +1006,7 @@ class UploadPut:
             self._refuse(_put_not_found(), error)
         except (sqlite3.Error, OSError) as error:
             self._refuse(_put_store_failed(), error)
-        self._release()
+        self._end()
         upload = {"id": filled.upload_id, "bytes": filled.size, "sha256": filled.sha256}
         self._write_line(self._call.upload_line(self._owner, upload))
         return {
@@ -1021,19 +1022,40 @@ class UploadPut:
         Raises:
             PutRefusedError: always.
         """
-        self._writer.abort()
+        self._discard()
         self._refuse(
             PutRefusedError(HTTPStatus.BAD_REQUEST, _PUT_CUT_OFF_REFUSAL), None
         )
 
+    def close(self) -> None:
+        """End the put with no line, if it has not ended, discarding its body.
+
+        A request cut by cancellation ends its put this way, so the upload
+        takes the next PUT.
+        """
+        if not self._ended:
+            self._discard()
+            self._end()
+
+    def _discard(self) -> None:
+        """Remove the body's temporary file, even when its file cannot close."""
+        # The body is thrown away, so bytes a failed close could not flush are
+        # lost to no one; the writer removes the file all the same.
+        with contextlib.suppress(OSError):
+            self._writer.abort()
+
+    def _end(self) -> None:
+        self._ended = True
+        self._release()
+
     def _refuse(self, error: PutRefusedError, cause: BaseException | None) -> NoReturn:
-        """Free the upload, audit the put as refused with error, then raise it.
+        """End the put, audit it as refused with error, then raise error.
 
         Raises:
             PutRefusedError: always, from cause; the audit refusal when the
                 line cannot be written.
         """
-        self._release()
+        self._end()
         self._write_line(self._call.refusal_line(self._owner, str(error)))
         raise error from cause
 
@@ -1160,7 +1182,8 @@ async def _fill(put: UploadPut, request: Request) -> Mapping[str, object]:
     """Stream the request's body into put, commit it, and return the answer's body.
 
     The body is read on the event loop, and each chunk written on a worker
-    thread.
+    thread. Any other way out of the body, cancellation included, closes
+    the put.
 
     Raises:
         PutRefusedError: the put is refused; a request that ends before its
@@ -1171,6 +1194,9 @@ async def _fill(put: UploadPut, request: Request) -> Mapping[str, object]:
             await to_thread.run_sync(put.write, chunk)
     except ClientDisconnect:
         await to_thread.run_sync(put.abort)
+    except BaseException:
+        put.close()
+        raise
     return await to_thread.run_sync(put.commit)
 
 
