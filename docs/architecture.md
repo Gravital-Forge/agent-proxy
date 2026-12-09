@@ -44,8 +44,9 @@ These terms carry one meaning each through the code and the documents.
 - **Manifest** — the JSON a plugin image's `describe` entrypoint prints.
   [The manifest](writing-a-plugin.md#the-manifest) gives its members and rules.
 - **Cage** — the short-lived container one action call runs in, built from its grant: only the
-  grant's roots mounted, only the grant's domains and CIDRs reachable, only the grant's credentials
-  present. A provider run's cage is built from its `provided_credentials` entry in the same way.
+  grant's roots mounted, plus the file of each upload a script action's call names, only the grant's
+  domains and CIDRs reachable, only the grant's credentials present. A provider run's cage is built
+  from its `provided_credentials` entry in the same way.
 - **Allowlist** — what one grant or one provided credential lets its cage reach: its domains and its
   CIDRs.
 - **Egress proxy** — an iron-proxy container serving one distinct allowlist.
