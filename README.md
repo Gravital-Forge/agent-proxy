@@ -7,7 +7,8 @@
 agent-proxy is an MCP proxy for AI agents. An agent calls a tool with a token minted for one scope,
 and the proxy runs the scoped, credentialed action in a short-lived container. That container holds
 only what the scope grants the action: files, domains and IP ranges, credentials, and plain
-environment variables. The credentials stay in the container, so the agent never holds one.
+environment variables, plus each file the agent uploaded for the call. The credentials stay in the
+container, so the agent never holds one.
 
 ## Why
 
@@ -32,7 +33,7 @@ sequenceDiagram
     Client->>Instance: Tool call with a bearer token
     Instance->>Instance: Verify the token, find the grant, check the call
     Instance->>Cage: Start on the service user's rootless daemon
-    Note over Cage: Only the grant's roots, credentials, and network
+    Note over Cage: Only the grant's roots, credentials, and network, plus the call's uploads
     Cage->>Egress: HTTPS, or plain HTTP to a granted IP range, through the proxy
     Egress->>Host: Only to a host or an IP range the grant names
     Host-->>Cage: Response, through the tunnel

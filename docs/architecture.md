@@ -427,9 +427,11 @@ a live upload that holds no file yet. A `PUT` that ends any other way removes it
 leaves the upload empty, so the URL takes another `PUT` until the upload expires. One `PUT` to an
 upload is in flight at a time: the instance refuses a second one while the first streams.
 
-The instance's access log, which uvicorn writes for each request, shows the path of a `PUT` to an
-upload URL with the upload ID and the literal `[redacted]` in place of the secret. Every other line
-of the access log is unchanged.
+The instance's access log, which uvicorn writes for each request, never holds a URL's secret, so
+whoever reads the log cannot fill the upload. A line whose path is an upload URL, whatever its
+method, shows the upload ID and the literal `[redacted]` in place of the secret
+(`UploadSecretRedactor` in `mcp.py`, which `agent-proxy serve` adds to uvicorn's access logger in
+`core/agent-proxy/agent_proxy/cli.py`). Every other line of the access log is unchanged.
 
 ### Ownership and limits
 

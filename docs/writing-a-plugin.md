@@ -261,8 +261,9 @@ reaches Docker, what it prints, and how it exits under
 `core/agent-proxy/tests/test-plugin/` is a working plugin. Its `Dockerfile` copies a `manifest.json`
 into the image, and a `describe` script onto the `PATH` that prints it. The manifest shows each
 action kind. Among its actions are a command action with a flag and a positional parameter, a script
-action whose executable the image also holds, and a provider action, `issue_value`. `COPY` keeps
-each file's mode, so an executable must already be executable in the build context.
+action whose executable the image also holds, a script action that takes an upload, `read_upload`,
+and a provider action, `issue_value`. `COPY` keeps each file's mode, so an executable must already
+be executable in the build context.
 
 Each directory under `plugins/` is a full plugin, and its README gives what it offers.
 `plugins/git/` is one: a uv package with its own tests, whose actions run git in the cage. Its
