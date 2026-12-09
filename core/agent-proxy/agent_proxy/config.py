@@ -14,6 +14,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StringConstraints,
     ValidationError,
@@ -49,6 +50,8 @@ ROOTS_ENV_NAME = "AGENT_PROXY_ROOTS"
 MEMORY_PATTERN = r"^[1-9][0-9]*[mg]$"
 # A cage's /tmp is a 64 MiB tmpfs, whose pages count against the cage's memory.
 MEMORY_FLOOR_BYTES = 64 * 2**20
+DEFAULT_MAX_UPLOAD_SIZE = 25 * 2**20
+DEFAULT_MAX_LIVE_UPLOADS = 20
 
 _DURATION_UNITS = {
     "s": timedelta(seconds=1),
@@ -218,6 +221,33 @@ Duration = Annotated[timedelta, BeforeValidator(_parse_duration_field)]
 OptionalDuration = Annotated[timedelta | None, BeforeValidator(_parse_duration_field)]
 
 
+def _size_in_bytes(value: object) -> int | None:
+    """Return the bytes a size string such as '8g' names, or None if it is no size."""
+    if not isinstance(value, str) or re.fullmatch(MEMORY_PATTERN, value) is None:
+        return None
+    try:
+        return int(value[:-1]) * _MEMORY_UNITS[value[-1]]
+    # int() raises ValueError past the interpreter's digit limit for str conversion.
+    except ValueError:
+        return None
+
+
+def _parse_size(value: object) -> int:
+    """Return the bytes a size string such as '25m' names.
+
+    Raises:
+        ValueError: value is not a string of MEMORY_PATTERN; the message names
+            max_upload_size.
+    """
+    size = _size_in_bytes(value)
+    if size is None:
+        raise ValueError(
+            f"max_upload_size must match {MEMORY_PATTERN!r}, a count of MiB or "
+            f"GiB such as '25m', got {value!r}"
+        )
+    return size
+
+
 def _parse_memory(value: object) -> int:
     """Return the bytes a memory string such as '8g' names.
 
@@ -225,24 +255,18 @@ def _parse_memory(value: object) -> int:
         ValueError: value is not a string of MEMORY_PATTERN, or names less
             than MEMORY_FLOOR_BYTES.
     """
-    refusal = ValueError(
-        f"memory must match {MEMORY_PATTERN!r}, a count of MiB or GiB such as "
-        f"'8g', and be at least {MEMORY_FLOOR_BYTES // 2**20}m, "
-        f"got {value!r}"
-    )
-    if not isinstance(value, str) or re.fullmatch(MEMORY_PATTERN, value) is None:
-        raise refusal
-    try:
-        memory_bytes = int(value[:-1]) * _MEMORY_UNITS[value[-1]]
-    # int() raises ValueError past the interpreter's digit limit for str conversion.
-    except ValueError:
-        raise refusal from None
-    if memory_bytes < MEMORY_FLOOR_BYTES:
-        raise refusal
+    memory_bytes = _size_in_bytes(value)
+    if memory_bytes is None or memory_bytes < MEMORY_FLOOR_BYTES:
+        raise ValueError(
+            f"memory must match {MEMORY_PATTERN!r}, a count of MiB or GiB such as "
+            f"'8g', and be at least {MEMORY_FLOOR_BYTES // 2**20}m, "
+            f"got {value!r}"
+        )
     return memory_bytes
 
 
 Memory = Annotated[int | None, BeforeValidator(_parse_memory)]
+UploadSize = Annotated[int, BeforeValidator(_parse_size)]
 
 
 class Root(BaseModel):
@@ -478,6 +502,9 @@ class InstanceConfig(BaseModel):
     plugins: dict[PluginName, PinnedImage]
     scopes: dict[Name, Scope]
     provided_credentials: dict[Name, ProvidedCredential] = Field(default_factory=dict)
+    uploads_enabled: StrictBool = False
+    max_upload_size: UploadSize = DEFAULT_MAX_UPLOAD_SIZE
+    max_live_uploads: Annotated[StrictInt, Field(ge=1)] = DEFAULT_MAX_LIVE_UPLOADS
 
     @model_validator(mode="after")
     def _check_rules(self) -> Self:

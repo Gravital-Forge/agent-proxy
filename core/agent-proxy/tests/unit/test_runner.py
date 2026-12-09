@@ -136,6 +136,7 @@ _SCRIPT = ScriptAction(
     timeout=timedelta(seconds=10),
     executable="/plugin/run",
     output_schema={"type": "object"},
+    upload_inputs=(),
 )
 _PROVIDER = ProviderAction(
     name="issue",
