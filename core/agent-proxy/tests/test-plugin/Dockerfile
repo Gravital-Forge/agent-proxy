@@ -13,6 +13,7 @@ FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cab
 COPY manifest.json /plugin/manifest.json
 COPY describe /usr/local/bin/describe
 COPY count-bytes /plugin/count-bytes
+COPY read-upload /plugin/read-upload
 COPY fail /plugin/fail
 COPY issue-value /plugin/issue-value
 COPY --from=build /out/setid-probe /plugin/setid-probe

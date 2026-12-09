@@ -32,6 +32,31 @@
         "required": ["bytes"]
       }
     },
+    "read_upload": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 10}
+        },
+        "required": ["file"],
+        "additionalProperties": false
+      },
+      "upload_inputs": ["file"],
+      "credentials": [],
+      "timeout": "30s",
+      "executable": "/plugin/read-upload",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "bytes": {"type": "integer"},
+          "sha256": {"type": "string"}
+        },
+        "required": ["path", "bytes", "sha256"]
+      }
+    },
     "sleep": {
       "kind": "command",
       "input_schema": {
