@@ -45,7 +45,7 @@ from agent_proxy.plugins import (
     ProviderAction,
     ScriptAction,
     ensure_image,
-    schema_validator,
+    schema_violations,
 )
 from agent_proxy.results import (
     CALL_ID_PATTERN,
@@ -146,12 +146,7 @@ def validate_input(
     Raises:
         InputError: arguments break the schema; one message per violation.
     """
-    validator = schema_validator(action.input_schema)
-    # The schema's object check accepts only a dict, not any Mapping.
-    violations = [
-        f"{error.json_path}: {error.message}"
-        for error in validator.iter_errors(dict(arguments))
-    ]
+    violations = schema_violations(action.input_schema, arguments)
     if violations:
         raise InputError(*violations)
 

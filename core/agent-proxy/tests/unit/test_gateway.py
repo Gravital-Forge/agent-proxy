@@ -1708,6 +1708,43 @@ def test_an_unreadable_upload_store_refuses_a_delete(harness: Harness) -> None:
     assert refusal == UPLOAD_STORE_REFUSAL
 
 
+def test_a_delete_whose_file_cannot_be_removed_still_deletes_the_upload(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The record is gone, so the delete succeeds and is audited; a warning names it."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+    uploads_dir = harness.uploads_path.parent / "uploads"
+    uploads_dir.chmod(0o500)
+    try:
+        reply = harness.gateway.call(
+            _bearer(token), UPLOAD_DELETE_TOOL, {"upload_id": upload_id}, BASE_URL
+        )
+    finally:
+        uploads_dir.chmod(0o700)
+
+    assert reply == {"deleted": True}
+    assert harness.uploads.owner(upload_id) is None
+    [line] = _audit_lines(harness)
+    assert line["refusal"] is None
+    assert line["upload"] == {"id": upload_id}
+    assert any(upload_id in message for message in caplog.messages)
+
+
+def test_an_action_call_uses_a_filled_upload_after_uploads_are_turned_off(
+    harness: Harness,
+) -> None:
+    """A reload that turns uploads off leaves each filled upload usable."""
+    token = _ops_token(harness)
+    upload_id = _upload(harness)
+    harness.live.reload(lambda: UPLOADS_OFF)
+
+    harness.gateway.call(_bearer(token), "other_attach", {"file": upload_id}, BASE_URL)
+
+    [call] = harness.runner.calls
+    assert call.uploads == {"file": str(harness.uploads.resolve("ops-bot", upload_id))}
+
+
 def test_an_action_call_gives_the_runner_each_upload_s_host_path(
     harness: Harness,
 ) -> None:

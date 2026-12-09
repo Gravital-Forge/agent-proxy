@@ -73,6 +73,17 @@ def schema_validator(schema: Mapping[str, object]) -> Draft202012Validator:
     return Draft202012Validator(schema, registry=EMPTY_REGISTRY)
 
 
+def schema_violations(
+    schema: Mapping[str, object], arguments: Mapping[str, object]
+) -> list[str]:
+    """Return one "<JSON path>: <message>" line per way arguments break schema."""
+    # The schema's object check accepts only a dict, not any Mapping.
+    return [
+        f"{error.json_path}: {error.message}"
+        for error in schema_validator(schema).iter_errors(dict(arguments))
+    ]
+
+
 _VALIDATOR = schema_validator(
     json.loads(
         files("agent_proxy.schemas")

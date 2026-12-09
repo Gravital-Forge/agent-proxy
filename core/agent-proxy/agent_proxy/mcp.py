@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import logging
 import signal
 import sqlite3
 import threading
@@ -31,7 +32,7 @@ from agent_proxy.auth import TokenRecord, TokenStore, TokenStoreError
 from agent_proxy.credentials import CredentialStore
 from agent_proxy.egress import Allowlist, EgressProxies, cage_network
 from agent_proxy.errors import ProxyError
-from agent_proxy.plugins import CommandAction, ScriptAction, schema_validator
+from agent_proxy.plugins import CommandAction, ScriptAction, schema_violations
 from agent_proxy.providers import ProvidedCredentials
 from agent_proxy.reload import (
     CONTROL_SOCKET_NAME,
@@ -98,6 +99,8 @@ _MCP_PATH = "/mcp"
 _AUTHORIZATION_HEADER = "authorization"
 _HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 _AFTER_START_ERRORS = (CageTimeoutError, CageFailedError, OverflowWriteError)
+
+_logger = logging.getLogger(__name__)
 
 
 class CallRefusedError(ProxyError):
@@ -417,6 +420,9 @@ class CallGateway:
     def _delete_upload(self, call: _Call, token: TokenRecord) -> str:
         """Delete the upload the call names, and return its ID.
 
+        A file that cannot be removed once its record is gone is logged and
+        left to the sweep, which removes every file with no live upload.
+
         Raises:
             CallRefusedError: the arguments break the delete's schema, or the
                 upload store cannot be read or written.
@@ -425,7 +431,14 @@ class CallGateway:
         _check_arguments(UPLOAD_DELETE_INPUT_SCHEMA, call.arguments)
         upload_id = cast("str", call.arguments["upload_id"])
         with _upload_store():
-            self._uploads.delete(token.name, upload_id)
+            try:
+                self._uploads.delete(token.name, upload_id)
+            except OSError as error:
+                _logger.warning(
+                    "upload %s is deleted, but its file stays until the next sweep: %s",
+                    upload_id,
+                    error,
+                )
         return upload_id
 
     def check_scopes(self, scope_name: str | None) -> list[dict[str, object]]:
@@ -694,11 +707,7 @@ def _check_arguments(
     Raises:
         CallRefusedError: arguments break the schema; one line per violation.
     """
-    # The schema's object check accepts only a dict, not any Mapping.
-    violations = [
-        f"{error.json_path}: {error.message}"
-        for error in schema_validator(schema).iter_errors(dict(arguments))
-    ]
+    violations = schema_violations(schema, arguments)
     if violations:
         raise CallRefusedError("\n".join(violations))
 
