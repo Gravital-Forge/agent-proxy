@@ -10,9 +10,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from pathlib import Path
 from types import MappingProxyType
-from typing import NoReturn, Self, cast
+from typing import NamedTuple, NoReturn, Protocol, Self, cast
 
 import uvicorn
 from anyio import to_thread
@@ -25,6 +26,8 @@ from fastmcp.server.providers import Provider
 from fastmcp.tools import Tool, ToolResult
 from fastmcp.utilities.versions import VersionSpec
 from pydantic import PrivateAttr
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from agent_proxy import plugins
 from agent_proxy.audit import AuditError, AuditRecord, AuditWriter, audit_refusal
@@ -59,7 +62,15 @@ from agent_proxy.selfcheck import (
     CheckReport,
     SelfCheck,
 )
-from agent_proxy.uploads import CreatedUpload, UploadStore
+from agent_proxy.uploads import (
+    CreatedUpload,
+    UploadFilledError,
+    UploadNotFoundError,
+    UploadStore,
+    UploadSweeper,
+    UploadTooLargeError,
+    UploadWriter,
+)
 
 REFUSAL_PREFIX = "agent-proxy refused: "
 TOKENLESS_LINE_INTERVAL = timedelta(seconds=60)
@@ -88,12 +99,16 @@ UPLOAD_DELETE_DESCRIPTION = (
     "Delete an upload of this token and its file. This frees the upload's slot"
     " under the limit of live uploads a token holds at once."
 )
+UPLOAD_PUT_ACTION = "agent-proxy_upload_put"
 _BEARER_SCHEME = "bearer"
 _UNAUTHENTICATED_REFUSAL = "the bearer token is missing, unknown, revoked, or expired"
 _STORE_UNREADABLE_REFUSAL = "the token store could not be read"
 _UPLOAD_STORE_REFUSAL = "the upload store could not be read or written"
 _UPLOADS_OFF_REFUSAL = "uploads are off in the config in force"
+_PUT_NOT_FOUND_REFUSAL = "no live upload takes this URL"
+_PUT_CUT_OFF_REFUSAL = "the request ended before its body did"
 _UPLOAD_PATH = "uploads/{upload_id}/{secret}"
+_CONTENT_LENGTH_HEADER = "content-length"
 _SERVER_NAME = "agent-proxy"
 _MCP_PATH = "/mcp"
 _AUTHORIZATION_HEADER = "authorization"
@@ -105,6 +120,35 @@ _logger = logging.getLogger(__name__)
 
 class CallRefusedError(ProxyError):
     """The proxy refuses a call; str() is the refusal without REFUSAL_PREFIX."""
+
+
+class PutRefusedError(ProxyError):
+    """The proxy refuses a PUT to an upload URL with an HTTP status.
+
+    str() is the refusal without REFUSAL_PREFIX.
+    """
+
+    def __init__(self, status: HTTPStatus, refusal: str) -> None:
+        """Hold the status the PUT is answered with, and the refusal."""
+        super().__init__(refusal)
+        self.status = status
+
+
+class _Holder(Protocol):
+    """Whom an audit line names: a verified token, or an upload's owner."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def scope(self) -> str: ...
+
+
+class _Owner(NamedTuple):
+    """The token name and scope an upload was created under."""
+
+    name: str
+    scope: str
 
 
 @dataclass(frozen=True)
@@ -170,8 +214,12 @@ class _Call:
             refusal=None,
         )
 
-    def upload_line(self, token: TokenRecord, upload_id: str) -> AuditRecord:
-        """Return the audit record of an upload tool's call that ran on upload_id."""
+    def upload_line(self, token: _Holder, upload: Mapping[str, object]) -> AuditRecord:
+        """Return the audit record of an upload call that ran, with its upload field.
+
+        upload holds the upload's ID, and for a stored file its size and
+        SHA-256.
+        """
         return AuditRecord(
             timestamp=self.started_at,
             call_id=self.call_id,
@@ -185,14 +233,15 @@ class _Call:
             stderr_bytes=None,
             truncated=False,
             refusal=None,
-            upload={"id": upload_id},
+            upload=upload,
         )
 
-    def refusal_line(self, token: TokenRecord | None, refusal: str) -> AuditRecord:
+    def refusal_line(self, token: _Holder | None, refusal: str) -> AuditRecord:
         """Return the audit record of a call refused now with refusal.
 
-        token is None when no token verified. Anyone who reaches the port can
-        make such a call, so its line holds none of the call's arguments.
+        token is None when no token verified, nor any upload URL's secret.
+        Anyone who reaches the port can make such a call, so its line holds
+        none of the call's arguments.
         """
         return AuditRecord(
             timestamp=self.started_at,
@@ -245,6 +294,8 @@ class CallGateway:
         self._tokenless_lock = threading.Lock()
         self._tokenless_line_at: datetime | None = None
         self._tokenless_unwritten = 0
+        self._puts_lock = threading.Lock()
+        self._puts_in_flight: set[str] = set()
 
     def list_tools(self, authorization: str | None) -> list[ToolSpec]:
         """Return the self-check and one spec per grant of the token's scope, by name.
@@ -364,7 +415,7 @@ class CallGateway:
             created, max_bytes = self._create_upload(call, token)
         except ProxyError as error:
             self._refuse(call, token, error)
-        self._write(call.upload_line(token, created.upload_id))
+        self._write(call.upload_line(token, {"id": created.upload_id}))
         path = _UPLOAD_PATH.format(upload_id=created.upload_id, secret=created.secret)
         return {
             "upload_id": created.upload_id,
@@ -414,7 +465,7 @@ class CallGateway:
             upload_id = self._delete_upload(call, token)
         except ProxyError as error:
             self._refuse(call, token, error)
-        self._write(call.upload_line(token, upload_id))
+        self._write(call.upload_line(token, {"id": upload_id}))
         return {"deleted": True}
 
     def _delete_upload(self, call: _Call, token: TokenRecord) -> str:
@@ -440,6 +491,150 @@ class CallGateway:
                     error,
                 )
         return upload_id
+
+    def open_put(
+        self, upload_id: str, secret: str, declared_bytes: int | None
+    ) -> "UploadPut":
+        """Check a PUT to an upload's URL, and return the put that takes its body.
+
+        declared_bytes is the request's Content-Length, or None when it
+        declares none. A PUT refused before its secret verifies is audited
+        under the tokenless interval, since anyone who reaches the port can
+        send one; a PUT whose secret verifies is audited under the token name
+        and scope its upload was created with. One PUT per upload is in
+        flight at a time.
+
+        Raises:
+            PutRefusedError: the PUT is refused, and audited when its line is
+                due.
+        """
+        call = self._start(UPLOAD_PUT_ACTION, {"upload_id": upload_id})
+        if not self._audit.available:
+            raise PutRefusedError(
+                HTTPStatus.SERVICE_UNAVAILABLE, audit_refusal(call.call_id)
+            )
+        try:
+            writer = self._open_writer(upload_id, secret, declared_bytes)
+        except PutRefusedError as error:
+            self._refuse_put_tokenless(call, error)
+        except UploadFilledError as error:
+            owner = self._put_owner(call, upload_id)
+            self._refuse_put(
+                call, owner, PutRefusedError(HTTPStatus.CONFLICT, str(error))
+            )
+        try:
+            owner = self._put_owner(call, upload_id)
+            if not self._claim_put(upload_id):
+                self._refuse_put(
+                    call,
+                    owner,
+                    PutRefusedError(HTTPStatus.CONFLICT, _in_flight_refusal(upload_id)),
+                )
+        except PutRefusedError:
+            writer.abort()
+            raise
+        return UploadPut(
+            call,
+            owner,
+            writer,
+            self._write_put,
+            lambda: self._release_put(upload_id),
+        )
+
+    def _open_writer(
+        self, upload_id: str, secret: str, declared_bytes: int | None
+    ) -> UploadWriter:
+        """Return the store's writer for the upload, under the config in force.
+
+        Raises:
+            PutRefusedError: uploads are off, the declared length passes the
+                largest file an upload takes, no live upload takes the URL, or
+                the upload store cannot be read; no secret has verified.
+            UploadFilledError: the secret verifies, and the upload holds a
+                file already.
+        """
+        config = self._live.current.config
+        if not config.uploads_enabled:
+            raise PutRefusedError(HTTPStatus.SERVICE_UNAVAILABLE, _UPLOADS_OFF_REFUSAL)
+        max_bytes = config.max_upload_size
+        if declared_bytes is not None and declared_bytes > max_bytes:
+            raise PutRefusedError(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                f"the upload body of {declared_bytes} bytes passes the limit of"
+                f" {max_bytes} bytes",
+            )
+        with _put_store():
+            try:
+                return self._uploads.open_fill(upload_id, secret, max_bytes)
+            except UploadNotFoundError as error:
+                raise _put_not_found() from error
+
+    def _put_owner(self, call: _Call, upload_id: str) -> _Owner:
+        """Return the owner of an upload whose URL's secret verified.
+
+        Raises:
+            PutRefusedError: the upload expired or went since its secret
+                verified, or the upload store cannot be read; the PUT is
+                refused as one with no verified secret.
+        """
+        try:
+            with _put_store():
+                owner = self._uploads.owner(upload_id)
+            if owner is None:
+                raise _put_not_found()
+        except PutRefusedError as error:
+            self._refuse_put_tokenless(call, error)
+        return _Owner(*owner)
+
+    def _claim_put(self, upload_id: str) -> bool:
+        """Mark a PUT to upload_id in flight; False when one is already."""
+        with self._puts_lock:
+            if upload_id in self._puts_in_flight:
+                return False
+            self._puts_in_flight.add(upload_id)
+            return True
+
+    def _release_put(self, upload_id: str) -> None:
+        with self._puts_lock:
+            self._puts_in_flight.discard(upload_id)
+
+    def _refuse_put(
+        self, call: _Call, owner: _Owner, error: PutRefusedError
+    ) -> NoReturn:
+        """Audit a PUT whose secret verified as refused with error, then raise it.
+
+        Raises:
+            PutRefusedError: always; the audit refusal when the line cannot be
+                written.
+        """
+        self._write_put(call.refusal_line(owner, str(error)))
+        raise error
+
+    def _refuse_put_tokenless(self, call: _Call, error: PutRefusedError) -> NoReturn:
+        """Refuse a PUT with no verified secret, auditing it when a line is due.
+
+        Raises:
+            PutRefusedError: always; the audit refusal when a due line cannot
+                be written.
+        """
+        try:
+            self._audit_tokenless(call, str(error))
+        except CallRefusedError as refused:
+            raise PutRefusedError(
+                HTTPStatus.SERVICE_UNAVAILABLE, str(refused)
+            ) from error
+        raise error
+
+    def _write_put(self, line: AuditRecord) -> None:
+        """Write a PUT's line to the audit log.
+
+        Raises:
+            PutRefusedError: the log cannot record the line.
+        """
+        try:
+            self._write(line)
+        except CallRefusedError as error:
+            raise PutRefusedError(HTTPStatus.SERVICE_UNAVAILABLE, str(error)) from error
 
     def check_scopes(self, scope_name: str | None) -> list[dict[str, object]]:
         """Check scope_name, or every scope by name when None, and audit each.
@@ -596,21 +791,30 @@ class CallGateway:
     def _refuse_tokenless(self, call: _Call, error: CallRefusedError) -> NoReturn:
         """Refuse call, which has no verified token, auditing it when a line is due.
 
-        A line is due when none was written yet or TOKENLESS_LINE_INTERVAL
-        has passed since the last one. A call that writes no line, a failed
-        write included, is counted in the next line's refusal.
-
         Raises:
             CallRefusedError: always; the audit refusal when a due line cannot
                 be written.
         """
         refusal = str(error)
+        self._audit_tokenless(call, refusal)
+        raise CallRefusedError(refusal) from error
+
+    def _audit_tokenless(self, call: _Call, refusal: str) -> None:
+        """Audit call, refused with no verified token, when a line is due.
+
+        A line is due when none was written yet or TOKENLESS_LINE_INTERVAL
+        has passed since the last one. A call that writes no line, a failed
+        write included, is counted in the next line's refusal.
+
+        Raises:
+            CallRefusedError: a due line cannot be written.
+        """
         with self._tokenless_lock:
             now = self._now()
             last = self._tokenless_line_at
             if last is not None and now - last < TOKENLESS_LINE_INTERVAL:
                 self._tokenless_unwritten += 1
-                raise CallRefusedError(refusal) from error
+                return
             line = call.refusal_line(
                 None, _with_unwritten(refusal, self._tokenless_unwritten)
             )
@@ -621,7 +825,6 @@ class CallGateway:
                 raise
             self._tokenless_line_at = now
             self._tokenless_unwritten = 0
-        raise CallRefusedError(refusal) from error
 
     def _write(self, line: AuditRecord) -> None:
         """Write line to the audit log.
@@ -721,6 +924,120 @@ def _upload_store() -> Iterator[None]:
         raise CallRefusedError(_UPLOAD_STORE_REFUSAL) from error
 
 
+@contextlib.contextmanager
+def _put_store() -> Iterator[None]:
+    """Turn the upload store's sqlite3.Error or OSError into a PUT's 500."""
+    try:
+        yield
+    except (sqlite3.Error, OSError) as error:
+        raise _put_store_failed() from error
+
+
+def _put_store_failed() -> PutRefusedError:
+    return PutRefusedError(HTTPStatus.INTERNAL_SERVER_ERROR, _UPLOAD_STORE_REFUSAL)
+
+
+def _put_not_found() -> PutRefusedError:
+    return PutRefusedError(HTTPStatus.NOT_FOUND, _PUT_NOT_FOUND_REFUSAL)
+
+
+def _in_flight_refusal(upload_id: str) -> str:
+    return f"upload {upload_id!r} is taking a file from another PUT"
+
+
+class UploadPut:
+    """One PUT whose secret verified, its body on the way into its upload's file.
+
+    Each method is synchronous, so the route runs each on a worker thread.
+    The put ends at its commit, at its abort, or at a write that fails; at
+    its end it writes its one audit line and frees its upload for the next
+    PUT.
+    """
+
+    def __init__(
+        self,
+        call: _Call,
+        owner: _Owner,
+        writer: UploadWriter,
+        write_line: Callable[[AuditRecord], None],
+        release: Callable[[], None],
+    ) -> None:
+        """Hold the call, the upload's owner, its writer, and the line and slot.
+
+        write_line raises PutRefusedError when the log cannot take a line.
+        """
+        self._call = call
+        self._owner = owner
+        self._writer = writer
+        self._write_line = write_line
+        self._release = release
+
+    def write(self, chunk: bytes) -> None:
+        """Write chunk to the upload's temporary file.
+
+        Raises:
+            PutRefusedError: the body passes the largest file the upload
+                takes, or the chunk cannot be written; the put has ended.
+        """
+        try:
+            self._writer.write(chunk)
+        except UploadTooLargeError as error:
+            self._refuse(
+                PutRefusedError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, str(error)), error
+            )
+        except OSError as error:
+            self._writer.abort()
+            self._refuse(_put_store_failed(), error)
+
+    def commit(self) -> dict[str, object]:
+        """Store the body as the upload's file, and return the 201 answer's body.
+
+        Raises:
+            PutRefusedError: the upload holds a file already, or expired or
+                went during the body, or the store cannot record the file, or
+                the line cannot be written; the put has ended.
+        """
+        try:
+            filled = self._writer.commit()
+        except UploadFilledError as error:
+            self._refuse(PutRefusedError(HTTPStatus.CONFLICT, str(error)), error)
+        except UploadNotFoundError as error:
+            self._refuse(_put_not_found(), error)
+        except (sqlite3.Error, OSError) as error:
+            self._refuse(_put_store_failed(), error)
+        self._release()
+        upload = {"id": filled.upload_id, "bytes": filled.size, "sha256": filled.sha256}
+        self._write_line(self._call.upload_line(self._owner, upload))
+        return {
+            "upload_id": filled.upload_id,
+            "bytes": filled.size,
+            "sha256": filled.sha256,
+            "expires_at": filled.expires_at.isoformat(),
+        }
+
+    def abort(self) -> NoReturn:
+        """End the put for a request that ended before its body did.
+
+        Raises:
+            PutRefusedError: always.
+        """
+        self._writer.abort()
+        self._refuse(
+            PutRefusedError(HTTPStatus.BAD_REQUEST, _PUT_CUT_OFF_REFUSAL), None
+        )
+
+    def _refuse(self, error: PutRefusedError, cause: BaseException | None) -> NoReturn:
+        """Free the upload, audit the put as refused with error, then raise it.
+
+        Raises:
+            PutRefusedError: always, from cause; the audit refusal when the
+                line cannot be written.
+        """
+        self._release()
+        self._write_line(self._call.refusal_line(self._owner, str(error)))
+        raise error from cause
+
+
 class ProxyTool(Tool):
     """A tool of the proxy; its run hands each call to the gateway."""
 
@@ -805,14 +1122,56 @@ class ScopedTools(Provider):
 
 
 def build_app(gateway: CallGateway) -> StarletteWithLifespan:
-    """Return the ASGI app that serves gateway's tools over MCP at /mcp."""
+    """Return the ASGI app serving gateway's tools at /mcp, and each upload's PUT."""
     server = FastMCP(
         _SERVER_NAME,
         providers=[ScopedTools(gateway)],
         dereference_schemas=False,
         mask_error_details=True,
     )
+
+    @server.custom_route("/" + _UPLOAD_PATH, methods=["PUT"])
+    async def put_upload(request: Request) -> Response:
+        return await _put_upload(gateway, request)
+
     return server.http_app(path=_MCP_PATH)
+
+
+async def _put_upload(gateway: CallGateway, request: Request) -> Response:
+    """Answer one PUT to an upload URL: 201 with the stored file, or a refusal.
+
+    A refusal's body is REFUSAL_PREFIX, the refusal, and a newline.
+    """
+    declared = request.headers.get(_CONTENT_LENGTH_HEADER)
+    try:
+        put = await to_thread.run_sync(
+            gateway.open_put,
+            request.path_params["upload_id"],
+            request.path_params["secret"],
+            None if declared is None else int(declared),
+        )
+        reply = await _fill(put, request)
+    except PutRefusedError as error:
+        return PlainTextResponse(f"{REFUSAL_PREFIX}{error}\n", error.status)
+    return JSONResponse(reply, HTTPStatus.CREATED)
+
+
+async def _fill(put: UploadPut, request: Request) -> Mapping[str, object]:
+    """Stream the request's body into put, commit it, and return the answer's body.
+
+    The body is read on the event loop, and each chunk written on a worker
+    thread.
+
+    Raises:
+        PutRefusedError: the put is refused; a request that ends before its
+            body does is always refused.
+    """
+    try:
+        async for chunk in request.stream():
+            await to_thread.run_sync(put.write, chunk)
+    except ClientDisconnect:
+        await to_thread.run_sync(put.abort)
+    return await to_thread.run_sync(put.commit)
 
 
 def snapshot_builder(
@@ -840,7 +1199,7 @@ class Instance:
         self,
         app: StarletteWithLifespan,
         control: ControlServer,
-        sweeper: OverflowSweeper,
+        sweepers: tuple[OverflowSweeper, UploadSweeper],
         audit: AuditWriter,
         removed_cages: tuple[str, ...],
         warnings: tuple[str, ...],
@@ -850,7 +1209,7 @@ class Instance:
         self.removed_cages = removed_cages
         self.warnings = warnings
         self._control = control
-        self._sweeper = sweeper
+        self._sweepers = sweepers
         self._audit = audit
 
     @classmethod
@@ -858,7 +1217,9 @@ class Instance:
         """Open the stores under state_dir, then start the config and its servers.
 
         The order is the stores, the verifier, the daemon's limits, the left
-        cages, the live config, the control socket, and the overflow sweeper.
+        cages, the live config, the control socket, the overflow sweeper, and
+        the upload sweeper. The upload sweeper's start sweep removes every
+        temporary upload file before it returns, so before the app serves.
         The verifier step pulls a verifier pinned by digest when the daemon
         lacks it. The left-cages step force-removes every cage an earlier
         instance left on the daemon, and the instance holds the name of each
@@ -901,7 +1262,7 @@ class Instance:
                 live,
                 runner,
                 provided,
-                SelfCheck(client, credentials, runner),
+                SelfCheck(client, credentials, runner, uploads.directory),
                 audit,
                 uploads,
                 _utc_now,
@@ -916,10 +1277,13 @@ class Instance:
             )
             sweeper.start()
             started.callback(sweeper.stop)
+            upload_sweeper = UploadSweeper(uploads)
+            upload_sweeper.start()
+            started.callback(upload_sweeper.stop)
             instance = cls(
                 build_app(gateway),
                 control,
-                sweeper,
+                (sweeper, upload_sweeper),
                 audit,
                 removal.removed,
                 (*daemon_warnings, *removal.warnings, *live.current.warnings),
@@ -928,9 +1292,10 @@ class Instance:
         return instance
 
     def close(self) -> None:
-        """Close the control socket, stop the sweeper, and close the audit writer."""
+        """Close the control socket, stop the sweepers, and close the audit writer."""
         self._control.close()
-        self._sweeper.stop()
+        for sweeper in self._sweepers:
+            sweeper.stop()
         self._audit.close()
 
 

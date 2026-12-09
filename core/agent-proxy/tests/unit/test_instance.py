@@ -26,8 +26,10 @@ from agent_proxy.reload import (
     request_reload,
 )
 from agent_proxy.selfcheck import SELF_CHECK_TOOL
+from agent_proxy.uploads import UploadStore
 
 SWEEPER_THREAD = "overflow-sweeper"
+UPLOAD_SWEEPER_THREAD = "upload-sweeper"
 GITHUB_IMAGE = "ghcr.io/example/github@sha256:" + "c" * 64
 PINNED_VERIFIER = "ghcr.io/example/agent-proxy-verifier@sha256:" + "d" * 64
 CONFIG = {
@@ -129,8 +131,8 @@ def _config(tmp_path: Path, document: dict[str, object]) -> Path:
     return path
 
 
-def _sweeper_running() -> bool:
-    return SWEEPER_THREAD in {thread.name for thread in threading.enumerate()}
+def _sweeper_running(name: str = SWEEPER_THREAD) -> bool:
+    return name in {thread.name for thread in threading.enumerate()}
 
 
 def test_start_opens_the_stores_under_the_state_dir_and_serves_reloads(
@@ -147,7 +149,51 @@ def test_start_opens_the_stores_under_the_state_dir_and_serves_reloads(
     assert (state_dir / "tokens.sqlite3").is_file()
     assert (state_dir / "credentials").is_dir()
     assert (state_dir / "audit").is_dir()
+    assert (state_dir / "uploads.sqlite3").is_file()
+    assert (state_dir / "uploads").is_dir()
     assert [verb for verb, _ in egress.calls[:2]] == ["ensure", "prune"]
+
+
+def test_start_removes_a_temporary_upload_file_before_it_returns(
+    state_dir: Path, tmp_path: Path, egress: RecordingEgress
+) -> None:
+    """A PUT cut off by an earlier instance leaves a part; start removes it.
+
+    The start sweep runs before the instance serves, so it never races a PUT.
+    """
+    store = UploadStore(state_dir, lambda: datetime.now(UTC))
+    upload = store.create("ci-bot", "ci", 1)
+    writer = store.open_fill(upload.upload_id, upload.secret, 16)
+    writer.write(b"cut off")
+
+    instance = Instance.start(state_dir, _config(tmp_path, CONFIG), _client())
+    try:
+        parts = list((state_dir / "uploads").glob("*.part-*"))
+        sweeping = _sweeper_running(UPLOAD_SWEEPER_THREAD)
+    finally:
+        instance.close()
+        writer.abort()
+
+    assert parts == []
+    assert sweeping is True
+
+
+def test_start_checks_the_uploads_directory_when_uploads_are_on(
+    state_dir: Path, tmp_path: Path, egress: RecordingEgress
+) -> None:
+    """The self-check's uploads entry names the store's directory."""
+    document = CONFIG | {"uploads_enabled": True}
+    instance = Instance.start(state_dir, _config(tmp_path, document), _client())
+    try:
+        reply = request_check(state_dir / CONTROL_SOCKET_NAME, None)
+    finally:
+        instance.close()
+
+    [report] = reply.reports
+    assert [(entry["check"], entry["subject"]) for entry in report["checks"]] == [
+        ("overflow_dir", CONFIG["overflow_dir"]),
+        ("uploads_dir", str(state_dir / "uploads")),
+    ]
 
 
 def test_start_serves_checks_on_the_control_socket_and_audits_them(
@@ -236,16 +282,17 @@ def test_a_reload_retains_the_cache_for_the_snapshot_it_put_in_force(
     assert snapshot.config == load_config(_config(tmp_path, CONFIG))
 
 
-def test_close_removes_the_control_socket_and_stops_the_sweeper(
+def test_close_removes_the_control_socket_and_stops_the_sweepers(
     state_dir: Path, tmp_path: Path, egress: RecordingEgress
 ) -> None:
-    """After close, the control socket is gone and the sweeper thread has ended."""
+    """After close, the control socket is gone and both sweeper threads have ended."""
     instance = Instance.start(state_dir, _config(tmp_path, CONFIG), _client())
 
     instance.close()
 
     assert not (state_dir / CONTROL_SOCKET_NAME).exists()
     assert not _sweeper_running()
+    assert not _sweeper_running(UPLOAD_SWEEPER_THREAD)
 
 
 def test_a_config_the_build_refuses_raises_and_starts_nothing(
@@ -289,6 +336,26 @@ def test_a_step_that_fails_closes_the_steps_started_before_it(
     with pytest.raises(RuntimeError, match="sweeper"):
         Instance.start(state_dir, _config(tmp_path, CONFIG), _client())
 
+    assert not (state_dir / CONTROL_SOCKET_NAME).exists()
+
+
+def test_an_upload_sweeper_that_cannot_start_stops_the_overflow_sweeper(
+    state_dir: Path,
+    tmp_path: Path,
+    egress: RecordingEgress,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upload sweeper starts after the overflow sweeper, which its failure stops."""
+
+    def refuse(self: object) -> None:
+        raise RuntimeError("the upload sweeper thread cannot start")
+
+    monkeypatch.setattr("agent_proxy.mcp.UploadSweeper.start", refuse)
+
+    with pytest.raises(RuntimeError, match="upload sweeper"):
+        Instance.start(state_dir, _config(tmp_path, CONFIG), _client())
+
+    assert not _sweeper_running()
     assert not (state_dir / CONTROL_SOCKET_NAME).exists()
 
 

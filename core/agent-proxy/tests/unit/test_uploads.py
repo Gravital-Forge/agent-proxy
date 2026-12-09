@@ -120,6 +120,13 @@ def test_store_creates_its_uploads_directory_owner_only(uploads_dir: Path) -> No
     assert stat.S_IMODE(uploads_dir.stat().st_mode) == 0o700
 
 
+def test_store_names_its_uploads_directory(
+    store: UploadStore, uploads_dir: Path
+) -> None:
+    """The store's directory is uploads/ under the state directory."""
+    assert store.directory == uploads_dir
+
+
 def test_store_narrows_an_existing_uploads_directory(
     tmp_path: Path, clock: Clock
 ) -> None:
@@ -798,6 +805,21 @@ class FakeStore:
             raise self.error
 
 
+def test_upload_sweeper_start_runs_the_start_sweep_before_it_returns() -> None:
+    """The start sweep runs on the caller's thread; the thread waits an interval."""
+    store = FakeStore()
+    sweeper = UploadSweeper(store)
+
+    sweeper.start()
+    try:
+        sweeps_at_return = list(store.sweeps)
+    finally:
+        sweeper.stop()
+
+    assert sweeps_at_return == ["sweep_at_start"]
+    assert store.sweeps == ["sweep_at_start"]
+
+
 def test_upload_sweeper_sweeps_at_start_then_each_interval() -> None:
     """The first sweep is the start sweep; each later one is a plain sweep."""
     store = FakeStore()
@@ -819,7 +841,6 @@ def test_upload_sweeper_stop_wakes_and_joins_the_thread() -> None:
     threads_before = set(threading.enumerate())
     sweeper = UploadSweeper(store)
     sweeper.start()
-    _wait_until(lambda: len(store.sweeps) == 1)
 
     started = time.monotonic()
     sweeper.stop()
@@ -834,27 +855,33 @@ def test_upload_sweeper_stop_wakes_and_joins_the_thread() -> None:
 def test_upload_sweeper_logs_a_failed_sweep_and_keeps_running(
     error: Exception, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A sweep that raises OSError or sqlite3.Error is a warning, and sweeps go on."""
+    """A sweep that raises OSError or sqlite3.Error is a warning, and sweeps go on.
+
+    A failed start sweep is a warning too, and the thread still starts.
+    """
     store = FakeStore(error)
     caplog.set_level(logging.WARNING, logger="agent_proxy.uploads")
     sweeper = UploadSweeper(store, interval=timedelta(milliseconds=10))
 
     sweeper.start()
     try:
-        _wait_until(lambda: len(store.sweeps) >= 2)
+        _wait_until(lambda: len(store.sweeps) >= 3)
     finally:
         sweeper.stop()
 
-    assert any(
-        record.levelno == logging.WARNING and str(error) in record.getMessage()
+    warnings = [
+        record.getMessage()
         for record in caplog.records
-    )
+        if record.levelno == logging.WARNING
+    ]
+    assert len(warnings) >= 3
+    assert all(str(error) in warning for warning in warnings)
 
 
-def test_upload_sweeper_sweeps_a_real_store_at_start(
+def test_upload_sweeper_sweeps_a_real_store_before_start_returns(
     store: UploadStore, uploads_dir: Path
 ) -> None:
-    """Over a real store, the first sweep removes a temporary file left from before."""
+    """Over a real store, start removes a temporary file left from before."""
     upload = _create(store)
     writer = store.open_fill(upload.upload_id, upload.secret, MAX_BYTES)
     writer.write(b"cut off")
@@ -862,7 +889,9 @@ def test_upload_sweeper_sweeps_a_real_store_at_start(
 
     sweeper.start()
     try:
-        _wait_until(lambda: _parts(uploads_dir) == [])
+        parts_at_return = _parts(uploads_dir)
     finally:
         sweeper.stop()
         writer.abort()
+
+    assert parts_at_return == []

@@ -92,6 +92,11 @@ class UploadStore:
         with self._transaction() as connection:
             connection.execute(_CREATE_TABLE)
 
+    @property
+    def directory(self) -> Path:
+        """The directory that holds each upload's file."""
+        return self._directory
+
     def create(self, token_name: str, scope: str, max_live: int) -> CreatedUpload:
         """Store a new upload for the token and return its ID, secret, and expiry.
 
@@ -415,7 +420,7 @@ def _format_time(moment: datetime) -> str:
 
 
 class UploadSweeper:
-    """A daemon thread that sweeps the upload store at start and each interval."""
+    """Sweeps the upload store once at start, then on a daemon thread each interval."""
 
     def __init__(
         self, store: UploadStore, interval: timedelta = UPLOAD_SWEEP_INTERVAL
@@ -429,7 +434,12 @@ class UploadSweeper:
         )
 
     def start(self) -> None:
-        """Start the thread; it runs the start sweep at once."""
+        """Run the start sweep on the caller's thread, then start the thread.
+
+        The start sweep removes every temporary file, so the caller starts the
+        sweeper before any writer can exist.
+        """
+        self._sweep(self._store.sweep_at_start)
         self._thread.start()
 
     def stop(self) -> None:
@@ -438,7 +448,6 @@ class UploadSweeper:
         self._thread.join()
 
     def _run(self) -> None:
-        self._sweep(self._store.sweep_at_start)
         while not self._stopping.wait(self._interval.total_seconds()):
             self._sweep(self._store.sweep)
 
