@@ -383,14 +383,16 @@ README.
     the AgentMail facts that the plugin's tests cannot show, which
     [the agentmail plugin's README](../plugins/agentmail/README.md) cites. Take an AgentMail inbox,
     its address `<inbox>`, and an API key scoped to that inbox. Take a second address that the
-    operator reads in a mail client, `<operator address>` below.
+    operator reads in a mail client, `<operator address>` below. Take a third address that the
+    operator reads, `<cc address>` below.
 
     Store the key as the credential `agentmail-api-key`, as
     [The first start](deployment.md#the-first-start) stores each credential. In the config, pin the
-    agentmail plugin's image, and give a grant for each of its five actions, shaped like those in
-    the plugin's [A grant](../plugins/agentmail/README.md#a-grant). Each grant's `env` gives
-    `<inbox>` as `AGENTMAIL_INBOXES` and `<operator address>` as `AGENTMAIL_RECIPIENTS`. Put the
-    config in force as [Changing the config](deployment.md#changing-the-config) gives.
+    agentmail plugin's image, and give a grant for each of its actions, shaped like those in the
+    plugin's [A grant](../plugins/agentmail/README.md#a-grant). Each grant's `env` gives `<inbox>`
+    as `AGENTMAIL_INBOXES` and `<operator address>` alone as `AGENTMAIL_RECIPIENTS`, so
+    `AGENTMAIL_RECIPIENTS` does not name `<cc address>`. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
 
     1. Through the agent's MCP client, call `agentmail_inbox_list` with no input. The result's
        `exit_code` is 0, and its `inboxes` holds one entry, whose `inbox_id` is `<inbox>`. This
@@ -400,18 +402,20 @@ README.
        `The first message.`. The result's `exit_code` is 0, and it holds a `message_id` and a
        `thread_id`, `<thread id>` below. The message arrives at `<operator address>` from `<inbox>`.
        This confirms that AgentMail takes the inbox's address as its ID in a path.
-    3. In the mail client, reply to the message with the text `The operator's reply.`. Call
-       `agentmail_thread_list` with `inbox` set to `<inbox>`. The result's `exit_code` is 0, and its
-       `threads` holds an entry whose `thread_id` is `<thread id>`. Call `agentmail_thread_get` with
-       `inbox` set to `<inbox>` and `thread_id` set to `<thread id>`. The result's `exit_code` is 0.
-       Its `messages` holds the message of step 2, then the operator's reply, whose `from` holds
-       `<operator address>` and whose `text` holds `The operator's reply.`. The reply's `message_id`
-       is `<reply id>` below.
+    3. In the mail client, reply to the message with the text `The operator's reply.`, and copy (Cc)
+       the reply to `<cc address>`. Call `agentmail_thread_list` with `inbox` set to `<inbox>`. The
+       result's `exit_code` is 0, and its `threads` holds an entry whose `thread_id` is
+       `<thread id>`. Call `agentmail_thread_get` with `inbox` set to `<inbox>` and `thread_id` set
+       to `<thread id>`. The result's `exit_code` is 0. Its `messages` holds the message of step 2,
+       then the operator's reply, whose `from` holds `<operator address>` and whose `text` holds
+       `The operator's reply.`. This confirms that AgentMail lists a thread's messages oldest first.
+       The reply's `message_id` is `<reply id>` below.
     4. Call `agentmail_message_reply` with `inbox` set to `<inbox>`, `message_id` set to
        `<reply id>`, and `text` set to `The second message.`. The result's `exit_code` is 0. The
        message arrives at `<operator address>`. In the mail client, its headers name
-       `<operator address>` as the only recipient, with no `Cc`. This confirms that a reply with an
-       explicit `to` reaches that address alone.
+       `<operator address>` as the only recipient, with no `Cc`. No message with the text
+       `The second message.` arrives at `<cc address>`. This confirms that a reply with an explicit
+       `to` reaches that address, and not an address that the original message copies.
     5. Call `agentmail_message_send` as in step 2, with `to` set to `["someone@example.com"]`. The
        result's `exit_code` is 2, and its `stderr` holds
        `agentmail plugin refused: recipient 'someone@example.com' is not in AGENTMAIL_RECIPIENTS`.

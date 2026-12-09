@@ -1,16 +1,16 @@
 # The agentmail plugin
 
-The agentmail plugin lets a caller send, reply to, and read mail through AgentMail. Its five
-actions, `inbox_list`, `message_send`, `message_reply`, `thread_list`, and `thread_get`, are script
-actions. The grant names the inboxes a caller may use and the addresses it may mail, and the plugin
-refuses any other. The core's architecture defines the cage, the action, the grant, and the other
-terms this README uses, under [Concepts](../../docs/architecture.md#concepts).
+The agentmail plugin lets a caller send, reply to, and read mail through AgentMail. Its actions,
+`inbox_list`, `message_send`, `message_reply`, `thread_list`, and `thread_get`, are script actions.
+The grant names the inboxes a caller may use and the addresses it may mail, and the plugin refuses
+any other. The core's architecture defines the cage, the action, the grant, and the other terms this
+README uses, under [Concepts](../../docs/architecture.md#concepts).
 [Writing a plugin](../../docs/writing-a-plugin.md) gives the plugin model this follows.
 
-The plugin does nothing else. It sends no attachment, sets no label or `reply_to` on a send, replies
-to no one but the sender of the message it answers, and never replies to all. It makes no draft,
-registers no webhook, and creates or deletes no inbox. It talks only to AgentMail's main host, never
-to the EU host or another AgentMail server.
+The plugin does nothing else. It sends no attachment, sets no label or `reply_to` on a send, and
+never replies to all. A reply goes to the `reply_to` addresses of the message it answers, or to that
+message's sender when it has none. It makes no draft, registers no webhook, and creates or deletes
+no inbox. It talks only to AgentMail's main host, never to the EU host or another AgentMail server.
 
 ## Why the grant is the limit
 
@@ -27,7 +27,9 @@ to any address. So the plugin's tool surface and the grant's two settings are th
   reaches the check.
 
 Use a key scoped to one inbox, and name that inbox in `AGENTMAIL_INBOXES`. Then the key itself
-cannot reach another inbox, even if the plugin had a fault.
+cannot reach another inbox, even if the plugin had a fault. The acceptance check "AgentMail with a
+real key" in [the acceptance checks](../../docs/acceptance-checks.md) confirms that such a key can
+list its inbox.
 
 ## The actions
 
@@ -46,9 +48,10 @@ each input schema gives:
 
 The plugin compares addresses without regard to case. It places the inbox and each ID in a URL path
 as one percent-encoded path segment, and keeps `@` as it is, because an inbox's ID is its address.
-So the message ID `<abc123@agentmail.to>` goes in a path as `%3Cabc123@agentmail.to%3E`. Below,
-`<inbox>`, `<message_id>`, and `<thread_id>` are the input's values so encoded. Every request goes
-to a path below `https://api.agentmail.to/v0`.
+The acceptance check "AgentMail with a real key" confirms that AgentMail takes an inbox's address as
+its ID in a path. So the message ID `<abc123@agentmail.to>` goes in a path as
+`%3Cabc123@agentmail.to%3E`. Below, `<inbox>`, `<message_id>`, and `<thread_id>` are the input's
+values so encoded. Every request goes to a path below `https://api.agentmail.to/v0`.
 
 ### `inbox_list`
 
@@ -98,8 +101,8 @@ It returns `message_id` and `thread_id`, the reply's IDs.
 The reply reads the original first because AgentMail's docs do not say whom a reply with no `to`
 reaches, nor whether a `to` replaces those recipients or adds to them. With an explicit `to` of
 checked addresses, the reply reaches only checked addresses under either reading. The acceptance
-check "AgentMail with a real key" in [the acceptance checks](../../docs/acceptance-checks.md)
-confirms that a reply with an explicit `to` reaches that address alone.
+check "AgentMail with a real key" confirms that a reply with an explicit `to` reaches that address,
+and not an address that the original message copies.
 
 ### `thread_list`
 
@@ -129,9 +132,9 @@ input holds it.
 It returns `thread_id`, the input's thread ID, `subject` when AgentMail gives one, and `messages`, a
 list of objects. Each message has `message_id` and, when AgentMail gives them, `from`, `subject`,
 `timestamp`, `text`, `extracted_text`, `to`, `cc`, and `labels`. AgentMail lists the messages oldest
-first. The plugin cuts `text` and `extracted_text` each to its first 8000 characters, and sets
-`truncated` to `true` on a message when it cut either one. It returns `next_page_token`, toward
-older messages, when AgentMail gives one.
+first, as the acceptance check "AgentMail with a real key" confirms. The plugin cuts `text` and
+`extracted_text` each to its first 8000 characters, and sets `truncated` to `true` on a message when
+it cut either one. It returns `next_page_token`, toward older messages, when AgentMail gives one.
 
 ### What an action returns
 
