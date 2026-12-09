@@ -90,6 +90,9 @@ Copy `examples/instance.yaml`, and edit the copy:
    value, and name it in the grants that use it. The github-app plugin's
    [A provided credential](../plugins/github-app/README.md#a-provided-credential) gives an entry
    that mints GitHub App installation tokens. Leave the section out when no grant needs one.
+6. Set `uploads_enabled: true` when a granted script action takes an uploaded file, and set
+   `max_upload_size` and `max_live_uploads` when their defaults do not fit. Leave the fields out to
+   keep uploads off. [Uploads](architecture.md#uploads) gives what they allow.
 
 The reference gives every field and every rule a config must satisfy under
 [The config file](reference.md#the-config-file).
