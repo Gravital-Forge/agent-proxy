@@ -2,6 +2,22 @@
 
 This file holds one entry per release, newest first.
 
+## 0.5.0
+
+- File uploads: an agent sends a file of up to `max_upload_size` to a one-time URL, and passes the
+  upload's ID to a script action, so the model never writes the file's bytes. The core tools
+  `agent-proxy_upload_create` and `agent-proxy_upload_delete` mint and remove uploads under the
+  calling token, and an upload expires one hour after its creation, as
+  [Uploads](docs/architecture.md#uploads) gives.
+- The config's new optional fields `uploads_enabled`, `max_upload_size`, and `max_live_uploads` turn
+  uploads on and bound them, as [Top-level fields](docs/reference.md#top-level-fields) gives. An
+  existing config loads unchanged, with uploads off.
+- A script action's manifest may name `upload_inputs`. The cage mounts each named upload read-only,
+  and the script reads its path in place of the ID, as
+  [An uploaded file](docs/writing-a-plugin.md#an-uploaded-file) gives.
+- The self-check reports whether the instance can create a file in the uploads directory, when
+  uploads are on, and each audit line holds a new field, `upload`.
+
 ## 0.4.0
 
 - The [github](plugins/github/README.md) plugin's `tag_list` lists the tags of a listed repository

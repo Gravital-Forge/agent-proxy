@@ -90,6 +90,9 @@ Copy `examples/instance.yaml`, and edit the copy:
    value, and name it in the grants that use it. The github-app plugin's
    [A provided credential](../plugins/github-app/README.md#a-provided-credential) gives an entry
    that mints GitHub App installation tokens. Leave the section out when no grant needs one.
+6. Set `uploads_enabled: true` when a granted script action takes an uploaded file, and set
+   `max_upload_size` and `max_live_uploads` when their defaults do not fit. Leave the fields out to
+   keep uploads off. [Uploads](architecture.md#uploads) gives what they allow.
 
 The reference gives every field and every rule a config must satisfy under
 [The config file](reference.md#the-config-file).
@@ -344,7 +347,15 @@ So put the instance behind a TLS front, which must:
 - forward to the instance's bind address on a private interface, so that the front is the only path
   in;
 - pass the `Authorization` header unchanged;
-- not buffer responses, because the Streamable HTTP transport streams them.
+- not buffer responses, because the Streamable HTTP transport streams them;
+- when uploads are on, pass the `Host` header unchanged, forward each `PUT` under `/uploads/` beside
+  `/mcp`, and take a request body up to `max_upload_size`.
+
+The instance builds an upload's URL from the `Host` header and the scheme of the request as it
+reaches the instance, as [The upload URL](architecture.md#the-upload-url) gives. The instance trusts
+a front's `X-Forwarded-Proto` header only from `127.0.0.1` inside its container, uvicorn's default,
+so behind a TLS front an upload's URL begins `http://`. The agent's `PUT` then reaches the front in
+plain HTTP, or fails where the front serves HTTPS alone.
 
 An encrypted network, such as a tailnet, serves in place of a front: provision with `--bind` set to
 the host's address on that network. Never bind `0.0.0.0` or `::` without a front or such a network,

@@ -49,6 +49,8 @@ These terms carry one meaning each through the code and the documents.
 - **Allowlist** — what one grant or one provided credential lets its cage reach: its domains and its
   CIDRs.
 - **Egress proxy** — an iron-proxy container serving one distinct allowlist.
+- **Upload** — a file that an agent sends the instance through a one-time URL, for a script action
+  to read, as [Uploads](#uploads) gives.
 
 ## The call path
 
@@ -58,11 +60,12 @@ another, as [The instance](#the-instance) gives. The agent's MCP client sends it
 `Authorization: Bearer <token>` (`core/agent-proxy/agent_proxy/mcp.py`).
 
 A listing returns the self-check tool and one tool for each grant of the token's scope in the config
-in force, sorted by name, each named as [A scope's grants](reference.md#a-scopes-grants) gives. A
-tool's input schema is the action's input schema from the manifest, unchanged. A listing does not
-record the token's use. A token that does not verify, and a token store that cannot be read, each
-list no tools. A token whose scope the config in force does not define lists the self-check tool
-alone.
+in force, sorted by name, each named as [A scope's grants](reference.md#a-scopes-grants) gives. When
+uploads are open for the scope, as [Uploads](#uploads) gives, the listing also holds the two upload
+tools. A grant's tool's input schema is the action's input schema from the manifest, unchanged. A
+listing does not record the token's use. A token that does not verify, and a token store that cannot
+be read, each list no tools. A token whose scope the config in force does not define lists the
+self-check tool alone.
 
 A call goes through these steps:
 
@@ -71,14 +74,17 @@ A call goes through these steps:
    not change the grant the call runs under.
 3. It finds the grant that the tool names. A call of a tool that the token's scope does not grant
    still reaches this step, so it is refused and audited like any other refusal.
-4. It resolves the value of each provided credential the grant names, as
+4. For a script action, it resolves each upload that the call names in an upload input to its file,
+   as [Uploads](#uploads) gives. An upload that is not a filled, live upload of the call's token
+   refuses the call here.
+5. It resolves the value of each provided credential the grant names, as
    [Provided credentials](#provided-credentials) gives. A provider run takes a cage of its own, and
    the call holds no cage while it waits.
-5. It refuses a bad call before the call waits for a cage: input that fails the action's input
+6. It refuses a bad call before the call waits for a cage: input that fails the action's input
    schema, a value for argv that begins with `-`, a root it cannot open, and a stored credential
    that the store lacks.
-6. It runs the action in a cage, as [The cage](#the-cage) gives, and forms the result.
-7. It writes the call's audit line, as [Audit](#audit) gives, and only then returns the result.
+7. It runs the action in a cage, as [The cage](#the-cage) gives, and forms the result.
+8. It writes the call's audit line, as [Audit](#audit) gives, and only then returns the result.
 
 The reference gives the result forms and every refusal under
 [Results and refusals](reference.md#results-and-refusals).
@@ -108,11 +114,12 @@ Every action call runs in a fresh sibling container on the instance's rootless D
 inside the instance's process (`core/agent-proxy/agent_proxy/runner.py`).
 
 - **Files:** each root in the grant is bind-mounted at its own host path with the grant's mode.
-  Same-path mounting keeps git worktrees working. Nothing else of the host is visible. A plugin
-  carries no path metadata: the cage is the only file boundary, and a path outside the grant's roots
-  does not exist in it, so the tool fails with its own error. The cage's environment names the roots
-  in `AGENT_PROXY_ROOTS`, a JSON array in grant order, so a plugin acts on exactly its roots without
-  inferring them.
+  Same-path mounting keeps git worktrees working. A script action's cage also mounts, read-only, the
+  file of each upload its call names, as [Uploads](#uploads) gives. Nothing else of the host is
+  visible. A plugin carries no path metadata: the cage is the only file boundary, and a path outside
+  the grant's roots does not exist in it, so the tool fails with its own error. The cage's
+  environment names the roots in `AGENT_PROXY_ROOTS`, a JSON array in grant order, so a plugin acts
+  on exactly its roots without inferring them.
 - **Credentials:** the cage receives each credential its grant gives, as an environment variable or
   as a read-only file mounted from the credential store, and no other.
 - **Hardening:** the cage runs as container root, which the rootless daemon maps to the instance's
@@ -371,18 +378,131 @@ overflow directory lies in the agent's tree. Of the stderr, it keeps only the pa
 quotes. [A provider action](writing-a-plugin.md#a-provider-action) gives what a run must print, and
 [A provider's failure](reference.md#a-providers-failure) gives each way a run fails.
 
+## Uploads
+
+An agent passes a file to a script action by an upload, never inside the call's input
+(`core/agent-proxy/agent_proxy/uploads.py`, `core/agent-proxy/agent_proxy/mcp.py`). The model writes
+every byte of a call's arguments, and the MCP SDK refuses a request over 4 MiB. So a file in the
+input costs the model its whole size, and cannot pass about 3 MB once base64 adds its third. With an
+upload, the model writes a short command and an upload ID, never the file's bytes.
+
+An upload goes through four steps:
+
+1. The agent calls `agent-proxy_upload_create`. The instance stores a new upload under the calling
+   token, and returns its ID, its one-time URL, its expiry, and the largest file it takes.
+2. The agent sends the file with `curl --upload-file <path> '<url>'`. The instance streams the body
+   to disk, and stores it as the upload's file.
+3. The agent passes the ID to a script action, in an input that the action's manifest names in
+   `upload_inputs`. The cage mounts the file, and the script reads a path in place of the ID.
+4. The agent calls `agent-proxy_upload_delete` with the ID when it is done. An upload that it never
+   deletes expires one hour after its creation.
+
+Both upload tools sit beside the self-check tool, under the reserved plugin name `agent-proxy`.
+Every step that needs the token goes through MCP, so the agent's shell holds the URL alone, never a
+token. [The upload tools](reference.md#the-upload-tools) and
+[The upload URL](reference.md#the-upload-url) give each input, result, answer, and refusal.
+
+### The upload URL
+
+An upload ID is `upl_` followed by 22 URL-safe characters, which carry 128 random bits, and matches
+`UPLOAD_ID_PATTERN` in `uploads.py`. The instance checks every ID from outside against that pattern
+before the ID reaches the store or a path. The URL's secret is 256 random bits, URL-safe encoded.
+The store keeps the secret's SHA-256, never the secret, and compares a presented secret's digest in
+constant time.
+
+The URL is `<base>uploads/<upload_id>/<secret>`. `<base>` is the URL that the create's MCP request
+reached the instance at, built from the request's `Host` header. The agent reached the instance at
+that address, so its `PUT` does too. Behind a TLS front, that holds only for the front's address and
+not for its scheme, as [Reaching the instance](deployment.md#reaching-the-instance) gives. The route
+is plain HTTP on the instance's port, beside `/mcp`, and takes the method `PUT` alone. It takes no
+bearer token: the URL's secret is its only credential. A `PUT` whose secret verifies is audited
+under the token that created its upload, as [Audit](#audit) gives.
+
+The URL stores one file. The route refuses a body over `max_upload_size` from its `Content-Length`,
+before it reads the body, and otherwise at the byte that passes the cap. The body goes to a
+temporary file of the request's own in `uploads/`, read on the event loop and written on a worker
+thread. Only when the whole body has arrived does the store record the file's size and SHA-256 and
+rename the temporary file onto the upload's file. It does both in one transaction, which fills only
+a live upload that holds no file yet. A `PUT` that ends any other way removes its temporary file and
+leaves the upload empty, so the URL takes another `PUT` until the upload expires. One `PUT` to an
+upload is in flight at a time: the instance refuses a second one while the first streams.
+
+The instance's access log, which uvicorn writes for each request, shows the path of a `PUT` to an
+upload URL with the upload ID and the literal `[redacted]` in place of the secret. Every other line
+of the access log is unchanged.
+
+### Ownership and limits
+
+Each upload belongs to the token that created it, by the token's name, and its record also keeps the
+token's scope at creation. Only that token can pass the upload to an action or delete it. An unknown
+ID and another token's ID give the same refusal, so a token learns nothing of another token's
+uploads.
+
+Uploads are open for a scope when the config in force sets `uploads_enabled` and the scope grants a
+script action that names an upload input. Only then are both tools listed, and a create is refused
+otherwise. A delete runs whether or not uploads are open, so a token can always free its own
+uploads. A reload that turns uploads off refuses every new create and every `PUT`, so an upload that
+holds no file yet stays empty. A filled upload stays usable in an action, and deletable, until it
+expires.
+
+An upload counts against `max_live_uploads` from its creation, filled or not, until a delete or its
+expiry. The store counts the token's live uploads and inserts the new one in one write transaction,
+so two creates at once cannot both take the last slot. The lifetime of one hour from creation covers
+both the URL and the file, and is fixed in code, as `UPLOAD_LIFETIME` in `uploads.py`.
+
+### The store and the sweep
+
+The store keeps each upload's record in `uploads.sqlite3` in the state directory: its ID, its
+token's name and scope, its secret's SHA-256, its creation and expiry times, and its file's size and
+SHA-256 once the file arrives. Each file is `uploads/<upload_id>` in the state directory. A
+temporary file is named `<upload_id>.part-` and random hex digits, so the sweep can tell whose it
+is.
+
+The upload sweeper (`UploadSweeper` in `uploads.py`) removes each expired upload, its record and its
+file, then each file whose upload has no live record. It keeps a live upload's temporary file,
+because a `PUT` may be writing it. The first sweep runs on the starting thread, before the instance
+serves, and also removes every temporary file, because no `PUT` can be writing yet. The sweeper's
+thread then sweeps every five minutes. A sweep that fails logs a warning, and the next one tries
+again. Uploads survive a restart of the instance until they expire.
+
+A delete and the sweep remove a file with `unlink` alone, never with a truncate or an overwrite. A
+running cage's mount keeps the file's inode, so a call that started before the delete still reads
+the whole file.
+
+### The mount
+
+The gateway resolves each upload input of a script action after it finds the grant and before the
+call waits for a cage, so a bad ID is refused early. It resolves only a string value. Any other
+value falls to the input schema check, which refuses it, because an upload input is a string
+property. The upload must exist, belong to the calling token, hold a file, and not have expired.
+
+The runner bind-mounts each resolved file read-only into the cage at
+`/run/agent-proxy/uploads/<input name>`, `UPLOADS_MOUNT` in `runner.py`. It writes that path into
+the script's stdin in place of the ID. So the plugin opens a path, and never sees the store or the
+ID. The call's audit line holds the ID as the agent passed it. The path lies under `/run`, where
+file credentials already mount, because `/.agent-proxy` is the verifier's read-only image mount and
+takes no nested mount.
+
+An upload file needs no root verifier. The verifier exists because the agent can swap a root between
+the instance's check and the daemon's mount. The agent cannot write the state directory, so nothing
+that the agent controls can swap an upload file in that time. A delete, or a sweep after the upload
+expires, can still remove the file in that time. The daemon then cannot mount it, and the call fails
+because its cage cannot start.
+
 ## Audit
 
 The instance writes one JSON line per call to `audit/audit.log` in the state directory
 (`core/agent-proxy/agent_proxy/audit.py`), except for the calls with no verified token that the
 60-second rule below holds back. A line holds `timestamp`, `call_id`, `token_name`, `scope`,
 `action`, `arguments`, `arguments_cut`, `exit_code`, `duration_ms`, `stdout_bytes`, `stderr_bytes`,
-`truncated`, for a refused call the `refusal` without its MCP prefix, and `credential`. `credential`
-names the provided credential on a provider run's line, and is `null` on every other line. A line
-never holds a credential's value or any output's content, except the parts of a failed provider
-run's output that its failure quotes, as [A provider's failure](reference.md#a-providers-failure)
-gives. The `refusal` of the run's line quotes that failure, and so does the `refusal` of the call
-that the failure refuses.
+`truncated`, for a refused call the `refusal` without its MCP prefix, `credential`, and `upload`.
+`credential` names the provided credential on a provider run's line, and is `null` on every other
+line. `upload` names the upload on the line of an upload tool's call that ran and of a `PUT` that
+stored its file, as the upload lines below give, and is `null` on every other line. A line never
+holds a credential's value or any output's content, except the parts of a failed provider run's
+output that its failure quotes, as [A provider's failure](reference.md#a-providers-failure) gives.
+The `refusal` of the run's line quotes that failure, and so does the `refusal` of the call that the
+failure refuses.
 
 The caller chooses the arguments, the tool name, and any input that a refusal quotes, so the line
 caps each of them where it is rendered:
@@ -433,6 +553,28 @@ The call that needed the value writes its own line, as every call does. When a r
 written, its value is neither cached nor used, and the call that started the run is refused with the
 audit refusal of the run's call ID.
 
+Each call of an upload tool with a verified token writes one line, with the tool's name as its
+`action`, and with no exit code and no output sizes. A create or a delete that ran holds
+`{"id": "<upload_id>"}` as its `upload`. A call of an action that names an upload holds the ID in
+`arguments` as the agent passed it, never the mounted path.
+
+A `PUT` to an upload URL writes a line too, with `agent-proxy_upload_put` as its `action`. A `PUT`
+whose secret verifies writes one line, with `{"upload_id": "<upload_id>"}` as its `arguments`. A
+`PUT` refused before its secret verifies is audited under the 60-second rule, as the list below
+gives. A `PUT` that stored its file holds
+`{"id": "<upload_id>", "bytes": <size>, "sha256": "<hex digest>"}` as its `upload`.
+
+- A `PUT` whose secret verifies is audited under the token name and scope that its upload's record
+  keeps, with no lookup in the token store. So a token revoked since the create does not change the
+  line, and the action's call that would use the file authenticates its token afresh.
+- Anyone who reaches the port can send a `PUT`. So a `PUT` refused before its secret verifies is
+  audited as a call with no verified token, under the 60-second rule above, which it shares with the
+  tool calls that have no verified token. Uploads that are off, a declared length over the cap, a
+  URL that no live upload takes, and a store that cannot be read each refuse a `PUT` at that point.
+- A `PUT` whose request is cancelled, such as by a shutdown, writes no line.
+- While the writer is stopped, every `PUT` is refused and writes no line. When the line of a `PUT`
+  that stored its file cannot be written, the `PUT` is refused, and the file stays stored.
+
 ## The self-check
 
 The self-check is one check with two entrances: the MCP tool `agent-proxy_self_check`, which checks
@@ -447,6 +589,8 @@ It checks the local wiring, the things that can be wrong while the instance look
   The entry reports the provided credential by name, and names its provider;
 - each root a grant names opens as it opens for a call;
 - the overflow directory exists, and the instance can create a file in it;
+- when the config in force sets `uploads_enabled`, the instance can create a file in the uploads
+  directory. Without uploads, the report holds no entry for it;
 - each egress proxy that the scope's allowlists need is running, the allowlists of the provided
   credentials its grants name included;
 - for each plugin the scope's grants name, a cage runs the image's `describe` and exits 0. The cage
@@ -478,9 +622,11 @@ stage made. The image's process is `agent-proxy serve` on container port 8000. T
 At start the instance opens its stores and its audit log, makes the verifier present, reads which
 cage limits its daemon enforces, removes the cages that a killed instance left, loads the config and
 starts its egress, then serves the control socket and starts the daily sweep of old overflow files.
-A step that fails stops the start, and the steps before it are undone, except that the egress
-proxies stay for the next start to keep or remove. On SIGINT or SIGTERM the instance stops, and its
-egress proxies stay too.
+Last, it starts the upload sweeper, whose first sweep runs on the starting thread before the
+instance serves, as [The store and the sweep](#the-store-and-the-sweep) gives. A step that fails
+stops the start, and the steps before it are undone, except that the egress proxies stay for the
+next start to keep or remove. On SIGINT or SIGTERM the instance stops, and its egress proxies stay
+too.
 
 One instance owns its daemon, so every cage on the daemon at start is one that a killed instance
 left. The start removes by force each container that carries the cage label, running or stopped,
@@ -513,9 +659,9 @@ tree, and passes any further arguments to `docker run`. The line gives the conta
   naming the state directory.
 
 The state directory and the agent tree keep their host paths because the daemon resolves every bind
-source the instance names on the host: each egress config directory under the state directory, and
-each root and credential file a cage mounts. The script refuses a state directory or an agent tree
-that is not an absolute path equal to its realpath.
+source the instance names on the host: each egress config directory and upload file under the state
+directory, and each root and credential file a cage mounts. The script refuses a state directory or
+an agent tree that is not an absolute path equal to its realpath.
 
 The bind address is an IPv4 address in dotted-quad form, each part from 0 to 255 with no leading
 zero, or an IPv6 address. The script refuses a hostname and an IPv4 address with a part out of range
@@ -532,6 +678,9 @@ The state directory holds:
 
 - `tokens.sqlite3`, the token store, with mode `0600`;
 - `credentials/`, the credential store, with mode `0700`, each credential file with mode `0600`;
+- `uploads.sqlite3`, the upload store's records, with mode `0600`;
+- `uploads/`, with mode `0700`, which holds each upload's file and each temporary file, with mode
+  `0600`;
 - `audit/`, with mode `0700`, which holds `audit.log` and its rotated files;
 - `control.sock`, the control socket, with mode `0600`;
 - `egress/`, which holds each egress proxy's config directory, with mode `0700`, and its config file
@@ -713,6 +862,13 @@ from the tree it is given.
 - A cage whose grant names a CIDR has a plain-HTTP route to that CIDR's addresses. What the cage and
   such an address exchange over plain HTTP, a credential or a token included, crosses the network
   unencrypted.
+- An upload's URL works like a password until its upload holds a file: whoever holds the URL can
+  store a file there, and the token's next call that names the upload reads that file. The URL
+  crosses the network in plain HTTP, and while curl runs, its command line holds the URL where other
+  users on the host can read it, unless the host hides other users' processes. The `sha256` of the
+  `PUT`'s answer lets the agent confirm that the stored file is its own.
+- Each token can hold `max_live_uploads` files of up to `max_upload_size` each on the service user's
+  disk, and no limit bounds the sum across tokens. Upload files are not encrypted at rest.
 - A call's output returns when the call ends, never as it streams.
 - Each instance has one config file. Configs do not layer, and instances share no config.
 - Teardown takes the agent's tree from its `--tree` option, not from the installed config.

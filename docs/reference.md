@@ -13,10 +13,11 @@ refused, and so is a merge key (`<<`), because an explicit key overrides a merge
 trace. The top level is a mapping, and every mapping the format defines refuses a field it does not
 name.
 
-No field has a default except `provided_credentials`, a grant's `cidrs`, `timeout`, `memory`, and
-`env`, and a provided credential's `env`, `cidrs`, `max_age`, and `timeout`. There are no
-scope-level defaults and no layering between files. Each grant states its own fields, so a grant
-reads correctly on its own, and repetition across grants and across instances is accepted.
+No field has a default except `provided_credentials`, `uploads_enabled`, `max_upload_size`, and
+`max_live_uploads`, a grant's `cidrs`, `timeout`, `memory`, and `env`, and a provided credential's
+`env`, `cidrs`, `max_age`, and `timeout`. There are no scope-level defaults and no layering between
+files. Each grant states its own fields, so a grant reads correctly on its own, and repetition
+across grants and across instances is accepted.
 
 ### Top-level fields
 
@@ -29,11 +30,20 @@ reads correctly on its own, and repetition across grants and across instances is
   as a number. [The cage](architecture.md#the-cage) gives what a call over the cap does.
 - `plugins` maps each plugin name to its image. A plugin name matches `^[a-z][a-z0-9-]*$`. The image
   is a reference pinned by digest, `<name>@sha256:<64 hex digits>`. The name `agent-proxy` is
-  refused, so no tool name can take the self-check tool's name.
+  refused, so no tool name can take the name of the self-check tool or of an upload tool.
 - `scopes` maps each scope name to a scope. A scope name matches `^[a-z0-9][a-z0-9-]{0,63}$`, the
   pattern that token and credential names also match. A scope has one field, `grants`.
 - `provided_credentials` is optional, and defaults to an empty map. It maps each provided
   credential's name to its entry, as [Provided credentials](#provided-credentials) gives.
+- `uploads_enabled` is optional, and defaults to `false`. It is a YAML boolean, such as `true`; a
+  string such as `"true"` is refused. When it is true, a scope that grants a script action with an
+  upload input can take uploads, as [Uploads](architecture.md#uploads) gives. When it is false,
+  every create and every `PUT` is refused.
+- `max_upload_size` is optional, and defaults to `25m`. It is the largest file one upload takes, in
+  the form of a grant's `memory`: a positive count with no leading zero, then `m` for MiB or `g` for
+  GiB. It has no floor.
+- `max_live_uploads` is optional, and defaults to `20`. It is the number of live uploads one token
+  may hold at one time, filled or not. It is an integer of 1 or more, given as a number.
 
 ### A scope's grants
 
@@ -252,8 +262,9 @@ docker exec -i agent-proxy agent-proxy credential set github-token
   force does not define, and names the defined scopes.
 - `serve --host HOST --port PORT` is the instance image's process; the operator does not run it by
   hand. `PORT` is an integer from 1 to 65535. It prints the reports and the warnings of the start,
-  which the container's log shows, then serves the MCP surface at `/mcp` on that address. On SIGINT
-  or SIGTERM it stops and exits 0.
+  which the container's log shows, then serves the MCP surface at `/mcp` on that address, and each
+  upload URL beside it, as [The upload URL](#the-upload-url) gives. On SIGINT or SIGTERM it stops
+  and exits 0.
 
 [Reload](architecture.md#reload) gives how `reload` and `check` reach the instance. Each waits at
 most 600 seconds for the reply. A socket with nothing listening, no reply in time, and a reply of
@@ -347,12 +358,104 @@ grants first name it:
   `; `.
 - `root`, whose subject is a root's path.
 - `overflow_dir`, whose subject is the overflow directory.
+- `uploads_dir`, whose subject is the uploads directory, `uploads/` in the state directory. It
+  passes when the instance can create and remove a file there. The entry comes only when the config
+  in force sets `uploads_enabled`.
 - `egress`, whose subject is an egress proxy's container name. The detail names the domains it
   allows, then its CIDRs. The allowlists come from the grants, then from the provided credentials
   the grants name. An allowlist of no domains and no CIDRs has no proxy, so it has no entry.
 - `plugin`, whose subject is a plugin's name.
 
 A failed check is an entry whose `ok` is false, in a normal result. It is not a refusal.
+
+### The upload tools
+
+A token lists the two upload tools, `agent-proxy_upload_create` and `agent-proxy_upload_delete`,
+when uploads are open for its scope: the config in force sets `uploads_enabled`, and the scope
+grants a script action whose manifest names an upload input. Each tool carries an MCP description
+that tells the agent how to use it. [Uploads](architecture.md#uploads) gives the flow, and
+[Audit](architecture.md#audit) gives each tool's audit line.
+
+`agent-proxy_upload_create` takes no input: its input schema is an object that allows no property.
+It creates an upload under the calling token, and returns one object:
+
+- `upload_id` is the upload's ID: `upl_`, then 22 URL-safe characters.
+- `url` is the upload's one-time URL, which takes the file as [The upload URL](#the-upload-url)
+  gives.
+- `expires_at` is the upload's expiry, one hour after its creation, in ISO 8601 with the UTC offset.
+- `max_bytes` is the largest file the upload takes: `max_upload_size`, in bytes.
+
+For example:
+
+```json
+{"upload_id": "upl_3fQx9bLkT2mN8pRvW1yZ0a", "url": "http://127.0.0.1:8100/uploads/upl_3fQx9bLkT2mN8pRvW1yZ0a/<secret>", "expires_at": "2026-12-08T13:04:05.123456+00:00", "max_bytes": 26214400}
+```
+
+The create is refused when:
+
+- uploads are off in the config in force: `uploads are off in the config in force`;
+- the token's scope is not defined in the config in force;
+- the scope grants no script action that names an upload input:
+  `scope '<scope>' has no grant of an action that takes an upload input`;
+- the call carries an argument, with one line per violation, each located by its JSON path;
+- the token already holds `max_live_uploads` live uploads:
+  `token '<name>' holds <count> live uploads, and the limit is <limit>;`, then
+  `delete one or wait for one to expire`;
+- the upload store cannot be read or written: `the upload store could not be read or written`.
+
+`agent-proxy_upload_delete` takes `{"upload_id": "<upload_id>"}`: a required string, and no other
+property. It removes the upload's record and its file, which frees the upload's slot under
+`max_live_uploads` at once, and returns `{"deleted": true}`. It runs whether or not uploads are
+open, so a token can call it while it is not listed. When the file cannot be removed once the record
+is gone, the instance logs a warning, the next sweep removes the file, and the delete still returns
+its result. The delete is refused when:
+
+- the input fails the tool's input schema, with one line per violation;
+- no live upload of the token has the ID: `no live upload '<upload_id>' belongs to this token;`,
+  then `it may never have existed, or it expired or was deleted`. An unknown ID, another token's ID,
+  and an ID that is not in the form of an upload ID all get this refusal;
+- the upload store cannot be read or written.
+
+Both tools are also refused for the reasons that refuse every call: a token that does not verify, a
+token store that cannot be read, and an audit log that cannot record the call, as
+[Refusals](#refusals) gives.
+
+### The upload URL
+
+An upload's URL takes a `PUT` whose body is the file, such as `curl --upload-file <path> '<url>'`.
+The route sits beside `/mcp` on the instance's port, at `/uploads/<upload_id>/<secret>`. It takes no
+`Authorization` header, because the secret in the URL is its only credential. The route reads
+`uploads_enabled` and `max_upload_size` from the config in force when the `PUT` arrives.
+
+The route answers:
+
+- `201`, with the JSON body `{"upload_id", "bytes", "sha256", "expires_at"}`: the ID, the file's
+  size in bytes, the file's SHA-256 in lower-case hex, and the upload's expiry in the form of the
+  create's `expires_at`. The upload holds the file from then on.
+- `400`, when the request ends before its body does: `the request ended before its body did`.
+- `404`, with one refusal, `no live upload takes this URL`, for an ID that is not in the form of an
+  upload ID, an unknown ID, a wrong secret, a deleted upload, and an expired one. A `PUT` gets the
+  same answer when its upload expires or is deleted while its body arrives.
+- `409`, when the upload already holds a file:
+  `upload '<upload_id>' already holds a file; its URL takes one file`. A `PUT` while another `PUT`
+  to the same upload is in flight also gets `409`:
+  `upload '<upload_id>' is taking a file from another PUT`.
+- `413`, for a body over `max_upload_size`. A declared `Content-Length` over the cap is refused
+  before the route reads the body:
+  `the upload body of <size> bytes passes the limit of <limit> bytes`. A body that declares no
+  length is refused at the byte that passes the cap:
+  `the upload body passes the limit of <limit> bytes`.
+- `500`, when the upload store cannot be read or written, or the body cannot be written to its file:
+  `the upload store could not be read or written`.
+- `503`, when uploads are off in the config in force: `uploads are off in the config in force`. A
+  `PUT` whose audit line cannot be written, or that arrives while the audit log is unavailable, also
+  gets `503`, with the audit refusal:
+  `the audit log could not record call <call-id>, so its result is withheld`.
+
+A refusal's body is plain text: `agent-proxy refused:`, a space, the refusal, and a newline. A
+refused `PUT` stores no file, except one whose audit line cannot be written after the store took the
+file. An upload that holds no file takes another `PUT` until it expires.
+[Audit](architecture.md#audit) gives each `PUT`'s audit line.
 
 ### Refusals
 
@@ -369,6 +472,11 @@ The proxy refuses a call when:
 - the token store cannot be read;
 - the token's scope is not defined in the config in force;
 - the scope does not grant the tool;
+- an upload that the call names in an upload input is not a live upload of the token, with the
+  delete's refusal under [The upload tools](#the-upload-tools);
+- an upload that the call names holds no file yet:
+  `upload '<upload_id>' holds no file yet; send the file to its URL first`;
+- the upload store cannot be read: `the upload store could not be read or written`;
 - a call of the self-check tool carries an argument;
 - the input fails the action's input schema, with one line per violation, each located by its JSON
   path;
