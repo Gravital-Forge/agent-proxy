@@ -110,8 +110,8 @@ them. The script exits 0 whenever it runs to its end, and gh's exit code goes in
 stdout as gh prints it, except for `pr_fetch`, `pr_checks`, and `job_log_url`, and for `pr_create`
 and `pr_edit` with `attach`, where the script replaces each private path, as
 [Attachments](#attachments) gives. `tag_list` and `tag_create` return gh's result unchanged, and
-[Tags](#tags) gives what each prints. `run_rerun` returns the result of the last gh command it runs,
-unchanged, as [Re-runs](#re-runs) gives.
+[Tags](#tags) gives what each prints. `run_rerun` returns a failed read's result or the re-run's
+result unchanged, and otherwise refuses, as [Re-runs](#re-runs) gives.
 
 `pr_create` and `pr_edit` add two members when the last non-empty line of gh's stdout is a pull
 request's URL, `https://github.com/<owner>/<name>/pull/<number>`: `pr_url`, that URL, and
@@ -535,11 +535,11 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
   `gh-cage`, which runs the image's gh.
 - `describe` prints `manifest.json`.
 - `tests/stub/gh` stands in for gh. It writes its argv to the file `GH_STUB_LOG` names, and answers
-  from a table of canned results. The table answers `run_rerun`'s read of four runs: run 11 prints
-  `pull_request`, run 12 prints `push`, run 13 fails with `HTTP 404: Not Found`, and run 14 prints
-  an empty line. It answers an `--attach=` item whose file is named `upload-fails.png` with gh's
-  result for a partial upload failure. It answers any other argv with that argv and the value of
-  `GH_TOKEN`, so a re-run's result shows the path it posts to.
+  from a table of canned results. For `run_rerun`'s read, run 11 prints `pull_request`, run 12
+  prints `push`, run 13 fails with `HTTP 404: Not Found`, and run 14 prints an empty line. It
+  answers an `--attach=` item whose file is named `upload-fails.png` with gh's result for a partial
+  upload failure. It answers any other argv with that argv and the value of `GH_TOKEN`, so a
+  re-run's result shows the path it posts to.
 - `tests/unit/` runs the module against the stub gh, first on the host's `PATH`, and against a local
   plain-HTTP server that stands in for GitHub's API. It also checks the manifest. It needs no Docker
   and no gh.
