@@ -17,11 +17,11 @@ An action is a command action when its argv is `gh-cage`, a fixed gh prefix, and
 as for `pr_list`, `run_view`, and `run_list`. [The repository list](#the-repository-list) gives what
 `gh-cage` does. The others are script actions, because each does more than that:
 
-- It runs more than one gh command, as `pr_fetch` does.
+- It runs more than one gh command, as `pr_fetch` and `run_rerun` do.
 - It reads a job's log URL from GitHub's API itself, as `pr_checks` and `job_log_url` do.
   [Job log URLs](#job-log-urls) gives why gh cannot.
-- It builds a `gh api` path from its input, as `pr_fetch`, `pr_reply`, `tag_list`, and `tag_create`
-  do, where `gh-cage` needs a `--repo` flag.
+- It builds a `gh api` path from its input, as `pr_fetch`, `pr_reply`, `tag_list`, `tag_create`, and
+  `run_rerun` do, where `gh-cage` needs a `--repo` flag.
 - It applies a default that a command action cannot state, as `pr_view` does with its field list.
 - It takes free text, such as a title, a body, or a comment, that may begin with `-`. The core
   refuses such a value for a command action, as
@@ -110,7 +110,8 @@ them. The script exits 0 whenever it runs to its end, and gh's exit code goes in
 stdout as gh prints it, except for `pr_fetch`, `pr_checks`, and `job_log_url`, and for `pr_create`
 and `pr_edit` with `attach`, where the script replaces each private path, as
 [Attachments](#attachments) gives. `tag_list` and `tag_create` return gh's result unchanged, and
-[Tags](#tags) gives what each prints.
+[Tags](#tags) gives what each prints. `run_rerun` returns the result of the last gh command it runs,
+unchanged, as [Re-runs](#re-runs) gives.
 
 `pr_create` and `pr_edit` add two members when the last non-empty line of gh's stdout is a pull
 request's URL, `https://github.com/<owner>/<name>/pull/<number>`: `pr_url`, that URL, and
@@ -183,6 +184,50 @@ for the new ref. A tag that exists already gives GitHub's 422 as `exit_code` 1, 
 refuses the call unless the token's actor may bypass that ruleset, and gh's error comes back as the
 result.
 
+### Re-runs
+
+`run_rerun` re-runs a GitHub Actions run, or only its failed jobs, when the event that started the
+run is on the grant's list. GitHub starts a new attempt of the same run, under the same run ID.
+
+It takes `repo`, as [The `repo` input](#the-repo-input) gives, and checks it against `GITHUB_REPOS`,
+as every action does. It also takes a required `run_id`, an integer from 1 up, and an optional
+`failed_only`, a boolean. It refuses any other member.
+
+The grant's `env` member `GITHUB_RERUN_EVENTS` is the action's limit. It names the events whose runs
+the grant may re-run, such as `pull_request`. A grant that lists only `pull_request` can re-run a
+pull request's checks, while a run that a push to a deploy branch started stays out of reach. The
+value is a comma-separated list: each entry is stripped of whitespace, and an empty entry is
+ignored. Each entry is a GitHub event name, and holds only lowercase letters and `_`. The list fails
+closed: an unset list, a list with no entry, and a list with a malformed entry each refuse every
+call before gh runs. No other action reads the variable.
+
+The script then runs at most two gh commands, in this order:
+
+1. `gh api --jq '.event // ""' repos/<repo>/actions/runs/<run_id>` reads the event that started the
+   run. For a run with no event, the `// ""` makes gh print an empty line, where `.event` alone
+   would print `null`. When the read fails, its result is the action's result. A read that prints no
+   event name is refused, and so is an event that the list does not name. In each of these cases,
+   the script sends no re-run.
+2. `gh api -X POST` re-runs the run. When `failed_only` is true, it posts to
+   `repos/<repo>/actions/runs/<run_id>/rerun-failed-jobs`, which re-runs the failed jobs and the
+   jobs that depend on them. Otherwise it posts to `repos/<repo>/actions/runs/<run_id>/rerun`, which
+   re-runs every job. The result is gh's result for this request, unchanged.
+
+The action names no path outside `repos/<repo>/actions/runs/<run_id>`. No other action of the plugin
+writes to GitHub Actions.
+
+The script refuses a call before the re-run, as [Refusals](#refusals) gives, with one of these
+reasons. `<entry>` is an entry of the list, and `<event>` is the run's event:
+
+- `GITHUB_RERUN_EVENTS is not set or names no event; the grant's env sets it`
+- `GITHUB_RERUN_EVENTS entry '<entry>' is not an event name of lowercase letters and underscores`
+- `run <run_id> printed no event name`
+- `run <run_id> was triggered by '<event>', which GITHUB_RERUN_EVENTS does not list`
+
+`run_rerun` needs a token with Actions "Read and write" on the repository. Under a token with
+Actions read alone, the read succeeds, GitHub refuses the re-run, and gh's error comes back as the
+result.
+
 ### Refusals
 
 The plugin refuses a call with exit code 2 and a stderr that begins `github plugin refused: `, then
@@ -199,6 +244,10 @@ refuses as its own exit. The plugin refuses these:
 - `gh-cage` finds `--repo` missing, repeated, or with no value after it.
 - A call passes `attach`, and the setting, the roots, or an entry fails a check.
   [What `attach` refuses](#what-attach-refuses) gives each reason and the order of the checks.
+- `run_rerun` runs while `GITHUB_RERUN_EVENTS` is unset, names no entry, or holds an entry that is
+  not an event name. [Re-runs](#re-runs) gives the reason for this refusal and for the next two.
+- `run_rerun` reads a run whose event `GITHUB_RERUN_EVENTS` does not list.
+- `run_rerun` reads a run, and gh prints no event name for it.
 
 The core refuses a call before a cage starts when the input fails the action's input schema. These
 calls fail it:
@@ -208,6 +257,8 @@ calls fail it:
   1.
 - `tag_list`'s `prefix`, or `tag_create`'s `tag` or `sha`, is outside the pattern that [Tags](#tags)
   gives, or is missing.
+- `run_rerun`'s `run_id` is missing, is not an integer, or is below 1, or its `failed_only` is not a
+  boolean.
 - `pr_edit` has none of `title`, `body`, `base`, and `attach`.
 - `pr_create` has an empty `base`, `head`, or `title`, or `pr_list` has an empty `head`.
 - `attach` is not in the form [The `attach` input](#the-attach-input) gives: it is empty or holds
@@ -234,6 +285,8 @@ becomes of a command's or a script's output that passes it, under
   `delete_branch` is true.
 - `pr_create` and `pr_edit` pass each `attach` entry as one `--attach=` item, after every other
   flag, as [Attachments](#attachments) gives. A call without `attach` passes no `--attach=` item.
+- `run_rerun` re-runs only the failed jobs and their dependents when `failed_only` is true, and
+  every job when it is absent or false.
 
 ## Attachments
 
@@ -449,11 +502,17 @@ scopes:
         domains: [api.github.com]
         credentials: {github-token: {env: GH_TOKEN}}
         env: {GITHUB_REPOS: "example-org/*"}
+      github.run_rerun:
+        roots: []
+        domains: [api.github.com]
+        credentials: {github-token: {env: GH_TOKEN}}
+        env: {GITHUB_REPOS: "example-org/*", GITHUB_RERUN_EVENTS: "pull_request"}
 ```
 
 Every grant sets `GITHUB_REPOS` in its `env`, as [The repository list](#the-repository-list) gives.
-A grant of `tag_list` or `tag_create` takes `roots: []` and `domains: [api.github.com]`, like
-`pr_checks`'s above.
+A grant of `tag_list`, `tag_create`, or `run_rerun` takes `roots: []` and
+`domains: [api.github.com]`, like `pr_checks`'s above. The `run_rerun` grant also sets
+`GITHUB_RERUN_EVENTS`. [Re-runs](#re-runs) gives the setting, and the access its token needs.
 
 The `pr_create` grant allows `attach`: its root holds the files to upload, and it names
 `uploads.github.com`. [The grant for attachments](#the-grant) gives what each member is for.
@@ -476,9 +535,11 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
   `gh-cage`, which runs the image's gh.
 - `describe` prints `manifest.json`.
 - `tests/stub/gh` stands in for gh. It writes its argv to the file `GH_STUB_LOG` names, and answers
-  from a table of canned results. It answers an `--attach=` item whose file is named
-  `upload-fails.png` with gh's result for a partial upload failure. It answers any other argv with
-  that argv and the value of `GH_TOKEN`.
+  from a table of canned results. The table answers `run_rerun`'s read of four runs: run 11 prints
+  `pull_request`, run 12 prints `push`, run 13 fails with `HTTP 404: Not Found`, and run 14 prints
+  an empty line. It answers an `--attach=` item whose file is named `upload-fails.png` with gh's
+  result for a partial upload failure. It answers any other argv with that argv and the value of
+  `GH_TOKEN`, so a re-run's result shows the path it posts to.
 - `tests/unit/` runs the module against the stub gh, first on the host's `PATH`, and against a local
   plain-HTTP server that stands in for GitHub's API. It also checks the manifest. It needs no Docker
   and no gh.
@@ -492,30 +553,36 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
   redirect fails. It also answers gh's pull-request lookup, project-items query, and update, and
   each upload, which it refuses for a file named `upload-fails.png`. It answers the matching refs of
   the prefix `v` in two pages, linked by a `Link` header, and the prefix `zz` with an empty list. It
-  answers a ref creation with the new ref, or with a 422 for a tag that exists. It logs each
-  request, with its method, its path, and a GraphQL request's variables, and each upload, each
-  upload's bytes, each update's body, and each ref creation's decoded body, as JSON lines, which a
-  test reads back. It holds its answer to a lookup of pull request 2 until the test releases it.
-  `test_actions.py` runs every action in an image whose gh is the stub, in place of the real one,
-  built from `tests/stub/Dockerfile`. Its `pr_checks` test joins the fake's network and gets the
-  fake's log URLs. `test_actions.py` also shows `attach` refused in a real cage, with the setting
-  `off` and with a path outside the roots. `test_pinned_gh.py` runs the plugin image against the
-  fake, and checks claims this plugin rests on. `pr_create` with `head` and no checkout gets past
-  the steps that need the current branch and git, and fails at the fake's answer to its next
-  request. `run_view` with `log_failed` writes its log cache under the image's `XDG_CACHE_HOME`
-  while the root filesystem is read-only. `job_log_url` returns the fake's `Location` without
-  following it, and the fake's 404 for a job the fake does not know. `pr_view` with a `pr` that the
-  schema takes, such as a URL with no scheme or a scheme after a leading space, names no repository
-  but the `--repo` one in any request. `pr_edit` gets past gh's pull-request lookup, which does not
-  ask for the classic-Projects field GitHub refuses, and applies the edit. `pr_edit` with `attach`
-  uploads each file to `uploads.github.com` with the token, and rewrites the body's references in
-  place, and a body that nests images in a numbered list inside a `<details>` block keeps its
-  structure and indents. When an upload fails, gh uploads no later file, still applies the edit, and
-  the result holds `pr_url` and `pr_number`. A file swapped for a symlink to `/proc/self/environ`
-  during gh's lookup still uploads the bytes the script checked. `tag_list` follows the fake's
-  `Link` header to the second page and prints bare tag names, and prints nothing for a prefix that
-  matches nothing. `tag_create` sends one request whose JSON body holds the ref and the sha, and
-  returns exit code 1 with `HTTP 422` for a tag that exists.
+  answers a ref creation with the new ref, or with a 422 for a tag that exists. It answers a read of
+  run 21 with the event `pull_request`, of run 22 with the event `push`, and of run 23 with no
+  `event` member, and a POST to the `rerun` or `rerun-failed-jobs` path of each with GitHub's 201
+  and an empty object. It logs each request, with its method, its path, and a GraphQL request's
+  variables, and each upload, each upload's bytes, each update's body, and each ref creation's
+  decoded body, as JSON lines, which a test reads back. It holds its answer to a lookup of pull
+  request 2 until the test releases it. `test_actions.py` runs every action in an image whose gh is
+  the stub, in place of the real one, built from `tests/stub/Dockerfile`. Its `pr_checks` test joins
+  the fake's network and gets the fake's log URLs. `test_actions.py` also shows `attach` refused in
+  a real cage, with the setting `off` and with a path outside the roots. `test_pinned_gh.py` runs
+  the plugin image against the fake, and checks claims this plugin rests on. `pr_create` with `head`
+  and no checkout gets past the steps that need the current branch and git, and fails at the fake's
+  answer to its next request. `run_view` with `log_failed` writes its log cache under the image's
+  `XDG_CACHE_HOME` while the root filesystem is read-only. `job_log_url` returns the fake's
+  `Location` without following it, and the fake's 404 for a job the fake does not know. `pr_view`
+  with a `pr` that the schema takes, such as a URL with no scheme or a scheme after a leading space,
+  names no repository but the `--repo` one in any request. `pr_edit` gets past gh's pull-request
+  lookup, which does not ask for the classic-Projects field GitHub refuses, and applies the edit.
+  `pr_edit` with `attach` uploads each file to `uploads.github.com` with the token, and rewrites the
+  body's references in place, and a body that nests images in a numbered list inside a `<details>`
+  block keeps its structure and indents. When an upload fails, gh uploads no later file, still
+  applies the edit, and the result holds `pr_url` and `pr_number`. A file swapped for a symlink to
+  `/proc/self/environ` during gh's lookup still uploads the bytes the script checked. `tag_list`
+  follows the fake's `Link` header to the second page and prints bare tag names, and prints nothing
+  for a prefix that matches nothing. `tag_create` sends one request whose JSON body holds the ref
+  and the sha, and returns exit code 1 with `HTTP 422` for a tag that exists. `run_rerun` reads run
+  21, then sends one POST to its `rerun` path, or to its `rerun-failed-jobs` path with
+  `failed_only`. It reads run 22, refuses it with the unlisted-event reason, and sends no POST. For
+  run 23, the pinned gh prints the `// ""` fallback as an empty line, so the call is refused with
+  the no-event reason and sends no POST. With `GITHUB_RERUN_EVENTS` unset, it sends no request.
 
 ## Build and test
 

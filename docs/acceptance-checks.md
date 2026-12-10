@@ -421,3 +421,30 @@ README.
        `agentmail plugin refused: recipient 'someone@example.com' is not in AGENTMAIL_RECIPIENTS`.
 
     The check passes when each result is as given.
+
+18. **Re-runs with a real credential.** This check shows that, with a real credential, the github
+    plugin's `run_rerun` re-runs a failed pull-request run under a grant whose `GITHUB_RERUN_EVENTS`
+    is `pull_request`, and refuses a `push` run under the same grant. It confirms that a token with
+    Actions "Read and write" on the repository may re-run a run, as the github plugin's
+    [Re-runs](../plugins/github/README.md#re-runs) gives.
+
+    Store a real `github-token` that has Actions "Read and write" on a repository, `<repo>` below,
+    as `owner/name`. Take a failed run of `<repo>` that a pull request started, `<pr run>`, and a
+    run of `<repo>` that a push started, `<push run>`. Give a `github.run_rerun` grant shaped like
+    the one in the plugin's [A grant](../plugins/github/README.md#a-grant), with
+    `GITHUB_REPOS: "<repo>"` and `GITHUB_RERUN_EVENTS: "pull_request"`. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
+
+    1. As the operator, note the attempt number of `<pr run>` that
+       `gh run view <pr run> --repo <repo> --json attempt` prints.
+    2. Through the agent's MCP client, call `github_run_rerun` with `repo` set to `<repo>`, `run_id`
+       set to `<pr run>`, and `failed_only` set to true. The result's `exit_code` is 0. The command
+       of step 1 now prints an attempt number one higher.
+    3. Call `github_run_rerun` with `repo` set to `<repo>` and `run_id` set to `<push run>`. The
+       result's `exit_code` is 2, and its `stderr` holds:
+
+       ```text
+       github plugin refused: run <push run> was triggered by 'push', which GITHUB_RERUN_EVENTS does not list
+       ```
+
+    The check passes when each result is as given.

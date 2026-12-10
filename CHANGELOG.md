@@ -2,6 +2,13 @@
 
 This file holds one entry per release, newest first.
 
+## 0.7.0
+
+- The [github](plugins/github/README.md) plugin's `run_rerun` re-runs a GitHub Actions run, or only
+  its failed jobs, when the grant's `GITHUB_RERUN_EVENTS` lists the event that started the run, as
+  [Re-runs](plugins/github/README.md#re-runs) gives. The list fails closed, and the token needs
+  Actions "Read and write" on the repository.
+
 ## 0.6.0
 
 - The [agentmail](plugins/agentmail/README.md) plugin sends, replies to, and reads mail through
