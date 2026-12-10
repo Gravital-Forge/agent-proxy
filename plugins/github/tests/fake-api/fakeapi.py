@@ -25,6 +25,11 @@ empty list. A POST to /repos/o/n/git/refs creates a ref: it prints the decoded
 body under ref_create, answers 422 for refs/tags/v0.1.0, which exists, and
 answers 201 for any other ref.
 
+It serves runs 21 to 23 of repository o/n: a GET of run 21 answers event
+pull_request, run 22 answers event push, and run 23 answers with no event
+member. A POST to the rerun or rerun-failed-jobs path under each answers 201
+with an empty object.
+
 A POST to /user-attachments/assets uploads the file its name query parameter
 names: upload-fails.png answers 422, and any other name answers 201 with the
 asset URL https://github.com/user-attachments/assets/fake-<name>.
@@ -79,6 +84,21 @@ JSON_ANSWERS: dict[str, object] = {
             }
         ]
     },
+}
+RUN_EVENTS: dict[int, dict[str, str]] = {
+    21: {"event": "pull_request"},
+    22: {"event": "push"},
+    23: {},
+}
+RERUN_ENDPOINTS = ("rerun", "rerun-failed-jobs")
+JSON_ANSWERS |= {
+    f"/repos/o/n/actions/runs/{run_id}": {"id": run_id, "status": "completed"} | event
+    for run_id, event in RUN_EVENTS.items()
+}
+RERUN_PATHS = {
+    f"/repos/o/n/actions/runs/{run_id}/{endpoint}"
+    for run_id in RUN_EVENTS
+    for endpoint in RERUN_ENDPOINTS
 }
 NOT_FOUND = {"message": "Not Found"}
 TAGS_PATH = "/repos/o/n/git/matching-refs/tags/"
@@ -240,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, NOT_FOUND)
 
     def do_POST(self) -> None:
-        """Answer uploads, GraphQL, and ref creation; any other POST gets 404."""
+        """Answer uploads, GraphQL, ref creation, and re-runs; any other gets 404."""
         body = self._read_body()
         path, _, query = self.path.partition("?")
         variables = json.loads(body).get("variables") if path == GRAPHQL_PATH else None
@@ -251,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
             self._answer_graphql(body.decode())
         elif path == REFS_PATH:
             self._answer_ref_create(json.loads(body))
+        elif path in RERUN_PATHS:
+            self._send_json(201, {})
         else:
             self._send_json(404, NOT_FOUND)
 
