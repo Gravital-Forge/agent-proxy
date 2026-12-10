@@ -177,6 +177,73 @@ def test_tag_create_posts_the_ref_and_the_sha(run_action: RunAction) -> None:
     )
 
 
+RERUN_LISTED = {**LISTED, "GITHUB_RERUN_EVENTS": "pull_request"}
+READ_OF_RUN = '["api","--jq",".event // \\"\\"","repos/o/n/actions/runs/{run_id}"]'
+
+
+@pytest.mark.parametrize(
+    ("failed_only", "endpoint"), [(False, "rerun"), (True, "rerun-failed-jobs")]
+)
+def test_run_rerun_posts_to_the_endpoint_failed_only_picks(
+    run_action: RunAction, failed_only: bool, endpoint: str
+) -> None:
+    """The run_rerun action on run 11 posts to rerun, or with failed_only to its jobs.
+
+    The stub echoes the POST's argv.
+    """
+    arguments = {"repo": "o/n", "run_id": 11, "failed_only": failed_only}
+
+    outcome = run_action("run_rerun", arguments, env=RERUN_LISTED)
+
+    assert outcome.content == echoed(
+        "api", "-X", "POST", f"repos/o/n/actions/runs/11/{endpoint}"
+    )
+
+
+def test_run_rerun_refuses_an_unlisted_event_after_the_read_alone(
+    run_action: RunAction, stub_log: Path
+) -> None:
+    """The run_rerun action on run 12, a push, is refused, and gh ran the read only."""
+    outcome = run_action(
+        "run_rerun",
+        {"repo": "o/n", "run_id": 12},
+        roots=[Root(path=str(stub_log.parent), mode="rw")],
+        env={**RERUN_LISTED, "GH_STUB_LOG": str(stub_log)},
+    )
+
+    assert outcome.content == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            "github plugin refused: run 12 was triggered by 'push', "
+            "which GITHUB_RERUN_EVENTS does not list\n"
+        ),
+    }
+    assert stub_log.read_text().splitlines() == [READ_OF_RUN.format(run_id=12)]
+
+
+def test_run_rerun_is_refused_without_an_event_list(
+    run_action: RunAction, stub_log: Path
+) -> None:
+    """The run_rerun action with GITHUB_RERUN_EVENTS unset refuses before gh runs."""
+    outcome = run_action(
+        "run_rerun",
+        {"repo": "o/n", "run_id": 11},
+        roots=[Root(path=str(stub_log.parent), mode="rw")],
+        env={**LISTED, "GH_STUB_LOG": str(stub_log)},
+    )
+
+    assert outcome.content == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            "github plugin refused: GITHUB_RERUN_EVENTS is not set or names no event; "
+            "the grant's env sets it\n"
+        ),
+    }
+    assert not stub_log.exists()
+
+
 def test_pr_checks_appends_each_failed_jobs_log_url(
     run_action: RunAction, fake_api_network: str, fake_api_ca: Path
 ) -> None:

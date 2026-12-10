@@ -25,6 +25,9 @@ REASON_BODY_CHARACTERS = 200
 FAILED_JOB_ID = re.compile(r"/actions/runs/\d+/job/(\d+)")
 PULL_REQUEST_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+)")
 TAG_NAMES_JQ = '.[].ref | ltrimstr("refs/tags/")'
+RERUN_EVENTS_ENV_NAME = "GITHUB_RERUN_EVENTS"
+EVENT_NAME = re.compile(r"[a-z_]+")
+RUN_EVENT_JQ = '.event // ""'
 
 
 class RefusalError(Exception):
@@ -108,6 +111,12 @@ class TagCreateInput(TypedDict):
     repo: str
     tag: str
     sha: str
+
+
+class RunRerunInput(TypedDict):
+    repo: str
+    run_id: float
+    failed_only: NotRequired[bool]
 
 
 def run_gh(args: Sequence[str]) -> ScriptResult:
@@ -449,6 +458,60 @@ def tag_create(arguments: TagCreateInput) -> ScriptResult:
     )
 
 
+def _rerun_events(environ: Mapping[str, str]) -> list[str]:
+    """Return the event names environ's GITHUB_RERUN_EVENTS lists, in order.
+
+    The value is split on commas, each entry stripped, and empty entries
+    dropped.
+
+    Raises:
+        RefusalError: the variable is unset, names no entry, or holds an
+            entry that is not an event name.
+    """
+    entries = environ.get(RERUN_EVENTS_ENV_NAME, "").split(",")
+    stripped = [entry.strip() for entry in entries if entry.strip()]
+    if not stripped:
+        raise RefusalError(
+            f"{RERUN_EVENTS_ENV_NAME} is not set or names no event; "
+            "the grant's env sets it"
+        )
+    for entry in stripped:
+        if not EVENT_NAME.fullmatch(entry):
+            raise RefusalError(
+                f"{RERUN_EVENTS_ENV_NAME} entry '{entry}' is not an event name "
+                "of lowercase letters and underscores"
+            )
+    return stripped
+
+
+def run_rerun(arguments: RunRerunInput) -> ScriptResult:
+    """Re-run a run, or only its failed jobs, when its event is on the grant's list.
+
+    gh reads the run first. A read that fails is the result, and no re-run is
+    sent.
+
+    Raises:
+        RefusalError: GITHUB_RERUN_EVENTS is unset or malformed, the read
+            prints no event name, or the run's event is not listed.
+    """
+    events = _rerun_events(os.environ)
+    run_id = _decimal(arguments["run_id"])
+    run_path = f"repos/{arguments['repo']}/actions/runs/{run_id}"
+    read = run_gh(["api", "--jq", RUN_EVENT_JQ, run_path])
+    if read["exit_code"] != 0:
+        return read
+    event = read["stdout"].strip()
+    if not EVENT_NAME.fullmatch(event):
+        raise RefusalError(f"run {run_id} printed no event name")
+    if event not in events:
+        raise RefusalError(
+            f"run {run_id} was triggered by '{event}', "
+            f"which {RERUN_EVENTS_ENV_NAME} does not list"
+        )
+    endpoint = "rerun-failed-jobs" if arguments.get("failed_only") else "rerun"
+    return run_gh(["api", "-X", "POST", f"{run_path}/{endpoint}"])
+
+
 def pr_close(arguments: CloseInput) -> ScriptResult:
     """Close a pull request, with comment when it is not empty.
 
@@ -476,6 +539,7 @@ ACTIONS: Mapping[str, Callable[..., ScriptResult]] = {
     "job_log_url": job_log_url,
     "tag_list": tag_list,
     "tag_create": tag_create,
+    "run_rerun": run_rerun,
 }
 
 

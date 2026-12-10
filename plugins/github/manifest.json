@@ -315,6 +315,32 @@
         "additionalProperties": false
       }
     },
+    "run_rerun": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"},
+          "run_id": {"type": "integer", "minimum": 1},
+          "failed_only": {"type": "boolean"}
+        },
+        "required": ["repo", "run_id"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "GH_TOKEN"}],
+      "timeout": "60s",
+      "executable": "/plugin/bin/run_rerun",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
     "run_view": {
       "kind": "command",
       "input_schema": {

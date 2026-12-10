@@ -349,6 +349,115 @@ def test_tag_create_of_an_existing_tag_returns_the_fakes_422(
     assert "HTTP 422" in str(result["stderr"])
 
 
+@pytest.fixture
+def run_rerun_action(
+    run_action: RunAction,
+    plugin_image: str,
+    fake_api_network: str,
+    fake_api_ca: Path,
+) -> Callable[..., Mapping[str, object]]:
+    """A runner of run_rerun on o/n through the pinned gh against the fake.
+
+    It takes the run's ID, whether to re-run only the failed jobs, and the
+    grant's GITHUB_RERUN_EVENTS, which is pull_request unless the caller sets
+    it, and None leaves it unset. It returns the action's result.
+    """
+    network = CageNetwork(
+        name=fake_api_network, environment={"SSL_CERT_FILE": str(fake_api_ca)}
+    )
+
+    def run(
+        run_id: int, *, failed_only: bool = False, events: str | None = "pull_request"
+    ) -> Mapping[str, object]:
+        env = LISTED if events is None else {**LISTED, "GITHUB_RERUN_EVENTS": events}
+        outcome = run_action(
+            "run_rerun",
+            {"repo": "o/n", "run_id": run_id, "failed_only": failed_only},
+            image=plugin_image,
+            roots=[Root(path=str(fake_api_ca.parent), mode="ro")],
+            network=network,
+            env=env,
+        )
+        return outcome.content
+
+    return run
+
+
+def requests_under_run(fake_api_log: FakeApiLog, run_id: int) -> list[object]:
+    """Return each request the fake logged for run run_id or a path under it."""
+    prefix = f"/repos/o/n/actions/runs/{run_id}"
+    requests = [entry.get("request") for entry in fake_api_log()]
+    return [
+        request
+        for request in requests
+        if isinstance(request, str) and request.split(" ")[1].startswith(prefix)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failed_only", "endpoint"), [(False, "rerun"), (True, "rerun-failed-jobs")]
+)
+def test_run_rerun_reads_the_run_then_posts_to_the_endpoint_failed_only_picks(
+    run_rerun_action: Callable[..., Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+    failed_only: bool,
+    endpoint: str,
+) -> None:
+    """The pinned gh reads run 21, a pull_request run, then posts one re-run."""
+    result = run_rerun_action(21, failed_only=failed_only)
+
+    assert result["exit_code"] == 0
+    assert requests_under_run(fake_api_log, 21) == [
+        "GET /repos/o/n/actions/runs/21",
+        f"POST /repos/o/n/actions/runs/21/{endpoint}",
+    ]
+
+
+def test_run_rerun_refuses_a_push_run_and_posts_nothing(
+    run_rerun_action: Callable[..., Mapping[str, object]], fake_api_log: FakeApiLog
+) -> None:
+    """Run 22 reads as push, which the grant does not list, so no POST follows."""
+    result = run_rerun_action(22)
+
+    assert result == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            "github plugin refused: run 22 was triggered by 'push', "
+            "which GITHUB_RERUN_EVENTS does not list\n"
+        ),
+    }
+    assert requests_under_run(fake_api_log, 22) == ["GET /repos/o/n/actions/runs/22"]
+
+
+def test_run_rerun_refuses_a_run_with_no_event_member_and_posts_nothing(
+    run_rerun_action: Callable[..., Mapping[str, object]], fake_api_log: FakeApiLog
+) -> None:
+    """The pinned gh prints the --jq fallback for run 23 as an empty line.
+
+    Run 23 has no event member. Without the fallback gh would print null, which
+    the plugin would read as an event name.
+    """
+    result = run_rerun_action(23)
+
+    assert result == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": "github plugin refused: run 23 printed no event name\n",
+    }
+    assert requests_under_run(fake_api_log, 23) == ["GET /repos/o/n/actions/runs/23"]
+
+
+def test_run_rerun_without_an_event_list_sends_no_request(
+    run_rerun_action: Callable[..., Mapping[str, object]], fake_api_log: FakeApiLog
+) -> None:
+    """With GITHUB_RERUN_EVENTS unset the call is refused before gh runs."""
+    result = run_rerun_action(21, events=None)
+
+    assert result["exit_code"] == 2
+    assert requests_under_run(fake_api_log, 21) == []
+
+
 @pytest.mark.parametrize(
     "pr",
     ["github.com/other/repo/pull/1", " https:x"],

@@ -22,6 +22,18 @@ ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
     ("api", "repos/o/n/pulls/6/comments"): (0, "[]", ""),
     ("api", "repos/o/n/pulls/6/reviews"): (1, "", "HTTP 404: Not Found\n"),
     ("api", "repos/o/n/pulls/9/comments"): (0, "not json\n", ""),
+    ("api", "--jq", '.event // ""', "repos/o/n/actions/runs/11"): (
+        0,
+        "pull_request\n",
+        "",
+    ),
+    ("api", "--jq", '.event // ""', "repos/o/n/actions/runs/12"): (0, "push\n", ""),
+    ("api", "--jq", '.event // ""', "repos/o/n/actions/runs/13"): (
+        1,
+        "",
+        "HTTP 404: Not Found\n",
+    ),
+    ("api", "--jq", '.event // ""', "repos/o/n/actions/runs/14"): (0, "\n", ""),
     ("pr", "edit", "5", "--repo", "o/n", "--title=opened"): (
         0,
         f"{OPENED_URL}\n\n",

@@ -32,6 +32,7 @@ MANIFEST_ACTIONS = {
     "job_log_url",
     "tag_list",
     "tag_create",
+    "run_rerun",
 }
 GH_TOKEN = (EnvMount(env="GH_TOKEN"),)
 MINUTE = timedelta(seconds=60)
@@ -97,6 +98,7 @@ SCRIPT_TIMEOUTS = {
     "job_log_url": MINUTE,
     "tag_list": MINUTE,
     "tag_create": MINUTE,
+    "run_rerun": MINUTE,
 }
 SCRIPT_OUTPUT_SCHEMA = {
     "type": "object",
@@ -195,6 +197,14 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
     "tag_create": (
         {"repo": REPO_PROPERTY, "tag": TAG_PROPERTY, "sha": SHA_PROPERTY},
         {"repo", "tag", "sha"},
+    ),
+    "run_rerun": (
+        {
+            "repo": REPO_PROPERTY,
+            "run_id": NUMBER_PROPERTY,
+            "failed_only": FLAG_PROPERTY,
+        },
+        {"repo", "run_id"},
     ),
     "run_view": (
         {
@@ -452,6 +462,10 @@ def test_pr_view_accepts_a_number_or_a_branch_as_pr(
             for sha in (SHA[:39], SHA + "0", SHA.upper(), "g" * 40, SHA + "\n")
         ],
         ("tag_create", {"tag": "v1", "sha": SHA, "force": True}),
+        ("run_rerun", {}),
+        *[("run_rerun", {"run_id": run_id}) for run_id in (0, -1, 1.5, "11", None)],
+        ("run_rerun", {"run_id": 11, "failed_only": "true"}),
+        ("run_rerun", {"run_id": 11, "force": True}),
     ],
 )
 def test_action_refuses_an_input_outside_its_schema(
@@ -459,7 +473,9 @@ def test_action_refuses_an_input_outside_its_schema(
 ) -> None:
     """No field to edit, an option as pr, a zero number, or a stray member fails.
 
-    A tag action also refuses a prefix, a tag, or a sha outside its pattern.
+    A tag action also refuses a prefix, a tag, or a sha outside its pattern. The
+    run_rerun action refuses a run_id below 1 or not an integer, and a failed_only
+    that is not a boolean.
     """
     with pytest.raises(InputError):
         validate_input(manifest.actions[name], {"repo": "o/n", **arguments})
@@ -478,6 +494,9 @@ def test_action_refuses_an_input_outside_its_schema(
             ("tag_create", {"tag": tag, "sha": SHA})
             for tag in ("v0.6.1", "release/1.0")
         ],
+        ("run_rerun", {"run_id": 11}),
+        ("run_rerun", {"run_id": 11, "failed_only": False}),
+        ("run_rerun", {"run_id": 11, "failed_only": True}),
     ],
 )
 def test_action_accepts_an_input_inside_its_schema(

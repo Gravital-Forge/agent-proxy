@@ -48,6 +48,7 @@ SCRIPT_INPUTS: dict[str, dict[str, object]] = {
     "job_log_url": {"repo": "o/n", "job_id": 1},
     "tag_list": {"repo": "o/n", "prefix": "v"},
     "tag_create": {"repo": "o/n", "tag": "v0.6.1", "sha": SHA},
+    "run_rerun": {"repo": "o/n", "run_id": 11},
 }
 GH_SCRIPT_ACTIONS = sorted(set(SCRIPT_INPUTS) - {"job_log_url"})
 
@@ -69,12 +70,16 @@ class FakeApi:
 
 @pytest.fixture(autouse=True)
 def gh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Put the stub gh first on PATH, list o/n, and return the file gh logs to."""
+    """Put the stub gh first on PATH, list o/n, and return the file gh logs to.
+
+    The grant's GITHUB_RERUN_EVENTS lists pull_request.
+    """
     log = tmp_path / "gh.log"
     monkeypatch.setenv("PATH", f"{STUB_DIR}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GH_STUB_LOG", str(log))
     monkeypatch.setenv("GH_TOKEN", TOKEN)
     monkeypatch.setenv("GITHUB_REPOS", "o/n")
+    monkeypatch.setenv("GITHUB_RERUN_EVENTS", "pull_request")
     return log
 
 
@@ -214,6 +219,7 @@ def test_actions_holds_each_script_action() -> None:
         "job_log_url",
         "tag_list",
         "tag_create",
+        "run_rerun",
     }
 
 
@@ -959,6 +965,126 @@ def test_tag_create_posts_a_lightweight_tag_ref_at_the_commit() -> None:
         "-f",
         f"sha={SHA}",
     )
+
+
+def _read_of_run(run_id: int) -> list[str]:
+    """Return the argv of the read of run run_id on o/n that run_rerun makes."""
+    return ["api", "--jq", '.event // ""', f"repos/o/n/actions/runs/{run_id}"]
+
+
+def _rerun(run_id: int, arguments: dict[str, object] | None = None) -> str:
+    """Run run_script for run_rerun of run run_id, and return its stderr."""
+    stdin = json.dumps({"repo": "o/n", "run_id": run_id, **(arguments or {})})
+    return scripts.run_script("run_rerun", stdin.encode())["stderr"]
+
+
+def test_run_rerun_of_a_listed_event_posts_to_the_rerun_endpoint(
+    gh_log: Path,
+) -> None:
+    """The run's event is read, then the whole run is re-run, and gh's result is it."""
+    result = scripts.run_rerun({"repo": "o/n", "run_id": 11})
+
+    assert result == _echo("api", "-X", "POST", "repos/o/n/actions/runs/11/rerun")
+    assert _calls(gh_log) == [
+        _read_of_run(11),
+        ["api", "-X", "POST", "repos/o/n/actions/runs/11/rerun"],
+    ]
+
+
+@pytest.mark.parametrize("failed_only", [False, True])
+def test_run_rerun_posts_to_the_endpoint_failed_only_picks(
+    gh_log: Path, failed_only: bool
+) -> None:
+    """A true failed_only posts to rerun-failed-jobs, and a false one to rerun."""
+    endpoint = "rerun-failed-jobs" if failed_only else "rerun"
+    path = f"repos/o/n/actions/runs/11/{endpoint}"
+
+    result = scripts.run_rerun(
+        {"repo": "o/n", "run_id": 11, "failed_only": failed_only}
+    )
+
+    assert result == _echo("api", "-X", "POST", path)
+    assert _calls(gh_log)[1:] == [["api", "-X", "POST", path]]
+
+
+def test_run_rerun_takes_the_run_id_as_decimal_digits(gh_log: Path) -> None:
+    """A run_id of 11.0, which JSON Schema counts an integer, reads and posts as 11."""
+    result = scripts.run_rerun({"repo": "o/n", "run_id": 11.0})
+
+    assert result["exit_code"] == 0
+    assert _calls(gh_log)[0] == _read_of_run(11)
+
+
+@pytest.mark.parametrize(
+    "setting", ["pull_request, push", " push ,pull_request,", "pull_request,,push"]
+)
+def test_run_rerun_matches_the_event_against_every_listed_entry(
+    monkeypatch: pytest.MonkeyPatch, gh_log: Path, setting: str
+) -> None:
+    """The setting is split on commas, each entry stripped, and empty ones dropped."""
+    monkeypatch.setenv("GITHUB_RERUN_EVENTS", setting)
+
+    result = scripts.run_rerun({"repo": "o/n", "run_id": 12})
+
+    assert result["exit_code"] == 0
+    assert len(_calls(gh_log)) == 2
+
+
+def test_run_rerun_refuses_a_run_whose_event_is_unlisted(gh_log: Path) -> None:
+    """A push run is refused, naming the event, and the log holds the read alone."""
+    stderr = _rerun(12)
+
+    assert stderr == (
+        "github plugin refused: run 12 was triggered by 'push', "
+        "which GITHUB_RERUN_EVENTS does not list\n"
+    )
+    assert _calls(gh_log) == [_read_of_run(12)]
+
+
+def test_run_rerun_returns_a_failed_reads_result_and_sends_no_post(
+    gh_log: Path,
+) -> None:
+    """A read that exits non-zero is the result, and no POST follows."""
+    result = scripts.run_rerun({"repo": "o/n", "run_id": 13})
+
+    assert result == {"exit_code": 1, "stdout": "", "stderr": "HTTP 404: Not Found\n"}
+    assert _calls(gh_log) == [_read_of_run(13)]
+
+
+def test_run_rerun_refuses_a_read_that_prints_no_event_name(gh_log: Path) -> None:
+    """A run with no event prints an empty line; it is refused, and no POST follows."""
+    stderr = _rerun(14)
+
+    assert stderr == "github plugin refused: run 14 printed no event name\n"
+    assert _calls(gh_log) == [_read_of_run(14)]
+
+
+@pytest.mark.parametrize(
+    ("setting", "reason"),
+    [
+        (None, "GITHUB_RERUN_EVENTS is not set or names no event"),
+        ("", "GITHUB_RERUN_EVENTS is not set or names no event"),
+        (" , ,, ", "GITHUB_RERUN_EVENTS is not set or names no event"),
+        ("pull-request", "GITHUB_RERUN_EVENTS entry 'pull-request' is not"),
+        ("Push", "GITHUB_RERUN_EVENTS entry 'Push' is not"),
+        ("pull_request, push2", "GITHUB_RERUN_EVENTS entry 'push2' is not"),
+        ("pull_request,a b", "GITHUB_RERUN_EVENTS entry 'a b' is not"),
+    ],
+    ids=["unset", "empty", "commas-and-spaces", "hyphen", "capital", "digit", "space"],
+)
+def test_run_rerun_refuses_every_call_under_a_missing_or_malformed_setting(
+    monkeypatch: pytest.MonkeyPatch, gh_log: Path, setting: str | None, reason: str
+) -> None:
+    """Without a usable GITHUB_RERUN_EVENTS the call is refused before gh runs."""
+    if setting is None:
+        monkeypatch.delenv("GITHUB_RERUN_EVENTS")
+    else:
+        monkeypatch.setenv("GITHUB_RERUN_EVENTS", setting)
+
+    stderr = _rerun(11)
+
+    assert stderr.startswith(f"github plugin refused: {reason}")
+    assert not gh_log.exists()
 
 
 def test_run_script_runs_the_named_action_on_its_json_input() -> None:
