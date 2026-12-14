@@ -344,8 +344,16 @@ def test_web_fetch_asks_for_a_render_with_the_string_true(bright: FakeRequest) -
     _call("web_fetch", {"url": PAGE, "render": True})
     _call("web_fetch", {"url": PAGE, "render": False})
 
-    assert ["render" in body for body, _deadline in bright.calls] == [True, False]
-    assert bright.calls[0][0]["render"] == "true"
+    unrendered = {
+        "zone": UNLOCKER_ZONE,
+        "url": PAGE,
+        "format": "raw",
+        "data_format": "markdown",
+    }
+    assert [body for body, _deadline in bright.calls] == [
+        {**unrendered, "render": "true"},
+        unrendered,
+    ]
 
 
 @pytest.mark.parametrize("status", [200, 404, 500])
