@@ -114,8 +114,8 @@ A grant has these fields:
   Each plugin's README gives the settings it reads: [git](../plugins/git/README.md#a-grant),
   [github](../plugins/github/README.md#a-grant),
   [hcp-terraform](../plugins/hcp-terraform/README.md#a-grant),
-  [neon](../plugins/neon/README.md#a-grant), and
-  [agentmail](../plugins/agentmail/README.md#a-grant).
+  [neon](../plugins/neon/README.md#a-grant), [agentmail](../plugins/agentmail/README.md#a-grant),
+  and [brightdata](../plugins/brightdata/README.md#a-grant).
 
 A grant, for example:
 

@@ -76,6 +76,7 @@ Each plugin is an image whose actions run in a cage. The repository holds these 
 | [github-app](plugins/github-app/README.md)       | A provider of GitHub App installation tokens  |
 | [neon](plugins/neon/README.md)                   | Scripts that make short-lived Neon branches   |
 | [agentmail](plugins/agentmail/README.md)         | Scripts that send, reply to, and read mail    |
+| [brightdata](plugins/brightdata/README.md)       | Scripts that search the web and fetch pages   |
 
 [Writing a plugin](docs/writing-a-plugin.md) tells a plugin author how to add one.
 

@@ -448,3 +448,54 @@ README.
        ```
 
     The check passes when each result is as given.
+
+19. **Bright Data with a real key.** This check shows that both brightdata actions work with one
+    real key. It confirms the Bright Data facts that the plugin's tests cannot show, which
+    [the brightdata plugin's README](../plugins/brightdata/README.md) cites. Take a Bright Data
+    account with a SERP API zone, `<serp zone>` below, and a Web Unlocker zone, `<unlocker zone>`
+    below, and one API key with the User permission. Take a URL whose server answers `404`,
+    `<missing page>` below: `curl -s -o /dev/null -w '%{http_code}\n' <missing page>` prints `404`.
+    Take a public page whose markdown runs past 256 KiB, `<large page>` below, such as a long list
+    article on Wikipedia.
+
+    Store the key as the credential `brightdata-api-key`, as
+    [The first start](deployment.md#the-first-start) stores each credential. In the config, pin the
+    brightdata plugin's image, and give the grants of the plugin's
+    [A grant](../plugins/brightdata/README.md#a-grant), with `<serp zone>` as `BRIGHTDATA_SERP_ZONE`
+    and `<unlocker zone>` as `BRIGHTDATA_UNLOCKER_ZONE`. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
+
+    1. Through the agent's MCP client, call `brightdata_web_search` with `query` set to
+       `example domain`. The result's `exit_code` is 0, and its `results` holds at least one entry.
+       Each entry holds a `title` and a `url`, and at least one entry holds a `snippet`. This
+       confirms that `ub.api.brightdata.com` answers, that `brd_json=1` makes Bright Data answer
+       with parsed JSON, and that its `organic` entries carry `title`, `link`, and `description`.
+    2. Call `brightdata_web_search` with `query` set to `example domain` and `country` set to `de`.
+       The result's `exit_code` is 0, and its `results` holds at least one entry.
+    3. Call `brightdata_web_fetch` with `url` set to `https://example.com/`. The result's
+       `exit_code` is 0, its `status_code` is 200, and its `markdown` holds `Example Domain`. Steps
+       1 and 3 used the one key, so this confirms that one key with the User permission serves both
+       zones.
+    4. Call `brightdata_web_fetch` with `url` set to `https://example.com/` and `render` set to
+       true. The result's `exit_code` is 0, its `status_code` is 200, and its `markdown` holds
+       `Example Domain`. This confirms that Bright Data takes `render` as the string `"true"`.
+    5. Call `brightdata_web_fetch` with `url` set to `<missing page>`. The result's `exit_code` is
+       0, and its `status_code` is 404.
+    6. Call `brightdata_web_fetch` with `url` set to `<large page>`. The result's `exit_code` is 0,
+       and it holds a `stdout_file` and `truncated: true` in place of `markdown`. When it holds
+       `markdown`, the page is too short: take a longer one. As the agent, run this command, with
+       `<file>` set to the result's `stdout_file`:
+
+       ```sh
+       python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(len(r["markdown"]), "markdown_truncated" in r)' <file>
+       ```
+
+       It prints a number over 262144, then `False`. This confirms that Bright Data sends a page
+       past the core's cap whole.
+    7. Call `brightdata_web_fetch` with `url` set to `<large page>` and `max_chars` set to `13650`.
+       The result's `exit_code` is 0, its `markdown` holds 13,650 characters, and its
+       `markdown_truncated` is `true`.
+    8. In Bright Data's control panel, read the request-rate limit of each zone. Neither limit is
+       under 1,000 requests a minute.
+
+    The check passes when each result is as given.
