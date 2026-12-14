@@ -2,6 +2,16 @@
 
 This file holds one entry per release, newest first.
 
+## 0.8.0
+
+- The [brightdata](plugins/brightdata/README.md) plugin searches Google through Bright Data's SERP
+  API, and fetches a web page as markdown through its Web Unlocker. Its two actions are `web_search`
+  and `web_fetch`, as [The actions](plugins/brightdata/README.md#the-actions) gives. The API key
+  stays with the proxy.
+- The brightdata grant's `BRIGHTDATA_SERP_ZONE` names the SERP API zone a search uses, and its
+  `BRIGHTDATA_UNLOCKER_ZONE` names the Web Unlocker zone a fetch uses, as
+  [The grant's settings](plugins/brightdata/README.md#the-grants-settings) gives.
+
 ## 0.7.0
 
 - The [github](plugins/github/README.md) plugin's `run_rerun` re-runs a GitHub Actions run, or only
