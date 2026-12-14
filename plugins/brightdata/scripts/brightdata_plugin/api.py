@@ -178,6 +178,7 @@ def _answer(
         body = response.read(MAX_BODY_BYTES + 1)
         status = response.status
         headers = response.headers
+    _require_whole(body, headers)
     target_status = _target_status(headers)
     _raise_failure(status, headers, body, target_status)
     return Answer(
@@ -185,6 +186,23 @@ def _answer(
         body=body[:MAX_BODY_BYTES],
         cut=len(body) > MAX_BODY_BYTES,
     )
+
+
+def _require_whole(body: bytes, headers: Message) -> None:
+    """Return when body holds the whole length the answer declares, or the limit.
+
+    A read with a size returns a short body as it is when the answer declares
+    its length, where a read with no size raises.
+
+    Raises:
+        http.client.IncompleteRead: the body ends short of the declared length.
+    """
+    declared = (headers.get("Content-Length") or "").strip()
+    if not (declared.isascii() and declared.isdigit()):
+        return
+    owed = min(int(declared), MAX_BODY_BYTES + 1) - len(body)
+    if owed > 0:
+        raise http.client.IncompleteRead(body, owed)
 
 
 def _target_status(headers: Message) -> int | None:

@@ -20,7 +20,7 @@ START = 1000.0
 FAR = START + 600
 LIMIT = 10 * 1024 * 1024
 
-type Reply = tuple[int, dict[str, str], bytes | io.RawIOBase]
+type Reply = tuple[int, dict[str, str], bytes | io.RawIOBase] | bytes
 
 
 class StalledBody(io.RawIOBase):
@@ -35,16 +35,26 @@ class StalledBody(io.RawIOBase):
         raise TimeoutError("timed out")
 
 
-class BrokenOffBody(io.RawIOBase):
-    """A body stream that ends short of its declared length."""
+class WireSocket:
+    """A socket that holds the bytes a server sent, and then closes."""
 
-    def readable(self) -> bool:
-        """Report that the stream is readable."""
-        return True
+    def __init__(self, wire: bytes) -> None:
+        """Hold wire as the bytes to read."""
+        self.wire = wire
 
-    def readinto(self, buffer: memoryview) -> int:
-        """Fail as http.client does when a body ends early."""
-        raise http.client.IncompleteRead(b"par", 10)
+    def makefile(self, mode: str) -> io.BytesIO:
+        """Return a file over the bytes."""
+        return io.BytesIO(self.wire)
+
+
+def _wire_response(wire: bytes) -> http.client.HTTPResponse:
+    """Return the response http.client itself makes of wire, as urllib gets it."""
+    response = http.client.HTTPResponse(WireSocket(wire))
+    response.begin()
+    # urllib's HTTP handler sets these two on every response.
+    response.url = URL
+    response.msg = response.reason
+    return response
 
 
 class FakeTransport(urllib.request.HTTPSHandler):
@@ -69,9 +79,10 @@ class FakeTransport(urllib.request.HTTPSHandler):
         self.timeouts.append(req.timeout)
         if self.failure is not None:
             raise self.failure
-        status, headers, body = (
-            self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
-        )
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, bytes):
+            return _wire_response(reply)
+        status, headers, body = reply
         message = Message()
         for name, value in headers.items():
             message[name] = value
@@ -381,16 +392,60 @@ def test_an_answer_whose_body_never_arrives_names_the_error(
     assert error.status is None
 
 
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+        b"HTTP/1.1 500 Server Error\r\nContent-Length: 10\r\n\r\nabc",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+    ],
+)
 def test_an_answer_whose_body_breaks_off_names_the_error(
+    transport: FakeTransport, wire: bytes
+) -> None:
+    """A body that ends short of its length fails as a request that failed.
+
+    The wire bytes go through http.client, which returns a short body without
+    an error when its length is declared and the read has a size.
+    """
+    transport.reply(wire)
+
+    error = _failure()
+
+    assert str(error).startswith("POST /request failed: IncompleteRead(3 bytes read")
+    assert error.status is None
+
+
+def test_an_answer_read_whole_from_the_wire_is_returned(
     transport: FakeTransport,
 ) -> None:
-    """A body that ends short of its length fails as a request that failed."""
-    transport.reply((200, {}, BrokenOffBody()))
+    """A body that fills its declared length is returned."""
+    transport.reply(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc")
 
-    assert (
-        str(_failure())
-        == "POST /request failed: IncompleteRead(3 bytes read, 10 more expected)"
-    )
+    assert api.request(BODY, deadline=FAR) == api.Answer(200, b"abc", cut=False)
+
+
+@pytest.mark.parametrize("length", ["abc", "", "-3", "²"])
+def test_a_length_header_that_is_not_a_count_is_ignored(
+    transport: FakeTransport, length: str
+) -> None:
+    """A Content-Length that is not a count of bytes does not fail the answer."""
+    transport.reply((200, {"Content-Length": length}, b"ok"))
+
+    assert api.request(BODY, deadline=FAR).body == b"ok"
+
+
+def test_a_body_over_the_limit_from_the_wire_is_cut(
+    transport: FakeTransport,
+) -> None:
+    """A declared length past the limit still gives a cut body, not a failure."""
+    head = f"HTTP/1.1 200 OK\r\nContent-Length: {LIMIT + 10}\r\n\r\n".encode()
+    transport.reply(head + b"x" * (LIMIT + 10))
+
+    answer = api.request(BODY, deadline=FAR)
+
+    assert len(answer.body) == LIMIT
+    assert answer.cut is True
 
 
 def test_a_request_times_out_at_the_time_left_with_no_cap(
