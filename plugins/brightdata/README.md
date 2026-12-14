@@ -12,9 +12,10 @@ only. It takes no screenshot, waits for no element on a page, and uses neither B
 asynchronous API nor its proxy interface. It talks only to `ub.api.brightdata.com`.
 
 The plugin's tests run against a fake of Bright Data's API, so they cannot show what the real
-service does. Where this README states such a fact from Bright Data's docs, it cites the acceptance
-check "Bright Data with a real key" in [the acceptance checks](../../docs/acceptance-checks.md),
-which confirms it.
+service does. Where the acceptance check "Bright Data with a real key" in
+[the acceptance checks](../../docs/acceptance-checks.md) confirms a fact about the real service,
+this README cites that check. Every other fact from Bright Data's docs says that it comes from the
+docs.
 
 ## The grant is no limit on the web
 
@@ -55,8 +56,7 @@ It sends this body, where `<zone>` is the grant's `BRIGHTDATA_SERP_ZONE`:
 The query string holds `q`, the query, and `brd_json=1`, which asks Bright Data to answer with
 Google's results parsed into JSON. With a `country`, it also holds `gl`, the country in lower case.
 The plugin encodes the query string as an HTML form does, so `agent proxy` becomes `q=agent+proxy`.
-Google dropped its result-count parameter, `num`, in September 2025, so one search returns one page
-of results, about 10.
+Google takes no result-count parameter, so one search returns one page of results, about 10.
 
 It returns `results`, a list of at most `count` objects. Each comes from an entry of the answer's
 `organic` list, in order: its `title` is the entry's `title`, its `url` is the entry's `link`, and
@@ -112,9 +112,10 @@ code 1 with the reason on `stderr`.
 
 The status of the page or of Google's answer comes from Bright Data's `x-brd-status-code` header,
 when that header holds a whole number from 100 to 599. Otherwise it is the HTTP status of Bright
-Data's answer.
+Data's answer. The acceptance check confirms that a page's `404` arrives this way.
 
-A failed request gives one of these reasons:
+A failed request gives one of these reasons. The headers that the first reason reads, and the
+statuses it lists, come from Bright Data's docs.
 
 - `POST /request answered <status> from Bright Data: <error>`, when the answer carries an
   `x-brd-error` header, whatever its status. `<error>` is that header's value. The reason ends with
@@ -151,8 +152,7 @@ its Web Unlocker docs give no rate limit. The acceptance check does not test eit
 `web_fetch` sets `markdown_truncated` when it cuts a page, in one of two ways:
 
 - **At 10 MiB.** The plugin reads at most 10 MiB (10,485,760 bytes) of an answer's body. It keeps
-  the first 10 MiB of a longer body, and drops the rest. The acceptance check confirms that Bright
-  Data sends a page past the core's cap whole.
+  the first 10 MiB of a longer body, and drops the rest.
 - **At `max_chars`.** The plugin keeps the first `max_chars` characters of the markdown, counted as
   Unicode code points.
 
@@ -169,7 +169,9 @@ the agent receives the result form that the core's reference gives under
 `<file>` is a file in the instance's overflow directory. It holds the whole result as one JSON
 object, with the markdown as an escaped JSON string, so read it with a JSON parser. The core's
 `truncated` marks a stream that went to a file whole. It differs from the plugin's
-`markdown_truncated`, which marks markdown the plugin cut.
+`markdown_truncated`, which marks markdown the plugin cut. The acceptance check confirms that a page
+whose result passes the cap reaches the overflow file with its markdown, and that the plugin cut
+nothing of it.
 
 A caller that cannot read the overflow directory loses a result that goes there, such as an agent
 whose own sandbox does not mount that directory. Such a caller sets `max_chars` to 13,650 or less.
@@ -236,8 +238,9 @@ through, so the plugin checks `country` and `url` again.
 - The key travels only to `ub.api.brightdata.com`, in the `Authorization: Bearer` header.
   `https://ub.api.brightdata.com/request` is a constant in `api.py`, never read from input or the
   environment.
-- A request follows no redirect: a 3xx answer is a failure, so the key never follows a redirect to
-  another host.
+- A request follows no redirect, so the key never follows a redirect to another host. The plugin
+  treats a 3xx answer as any other status outside 2xx, as
+  [What an action returns](#what-an-action-returns) gives.
 
 ## Egress
 

@@ -455,8 +455,8 @@ README.
     account with a SERP API zone, `<serp zone>` below, and a Web Unlocker zone, `<unlocker zone>`
     below, and one API key with the User permission. Take a URL whose server answers `404`,
     `<missing page>` below: `curl -s -o /dev/null -w '%{http_code}\n' <missing page>` prints `404`.
-    Take a public page whose markdown runs past 256 KiB, `<large page>` below, such as a long list
-    article on Wikipedia.
+    Take a public page large enough that the fetch result passes the core's output cap,
+    `<large page>` below, such as a long list article on Wikipedia.
 
     Store the key as the credential `brightdata-api-key`, as
     [The first start](deployment.md#the-first-start) stores each credential. In the config, pin the
@@ -482,16 +482,16 @@ README.
     5. Call `brightdata_web_fetch` with `url` set to `<missing page>`. The result's `exit_code` is
        0, and its `status_code` is 404.
     6. Call `brightdata_web_fetch` with `url` set to `<large page>`. The result's `exit_code` is 0,
-       and it holds a `stdout_file` and `truncated: true` in place of `markdown`. When it holds
-       `markdown`, the page is too short: take a longer one. As the agent, run this command, with
-       `<file>` set to the result's `stdout_file`:
+       its `stdout_bytes` is over 262144, and it holds a `stdout_file` and `truncated: true` in
+       place of `markdown`. When it holds `markdown`, the page is too small: take a larger one. As
+       the agent, run this command, with `<file>` set to the result's `stdout_file`:
 
        ```sh
-       python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(len(r["markdown"]), "markdown_truncated" in r)' <file>
+       python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("markdown" in r, "markdown_truncated" in r)' <file>
        ```
 
-       It prints a number over 262144, then `False`. This confirms that Bright Data sends a page
-       past the core's cap whole.
+       It prints `True False`. This confirms that the result overflowed to the file with its
+       markdown, and that the plugin cut nothing of the page.
     7. Call `brightdata_web_fetch` with `url` set to `<large page>` and `max_chars` set to `13650`.
        The result's `exit_code` is 0, its `markdown` holds 13,650 characters, and its
        `markdown_truncated` is `true`.
