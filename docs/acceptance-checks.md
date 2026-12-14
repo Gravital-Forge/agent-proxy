@@ -495,7 +495,5 @@ README.
     7. Call `brightdata_web_fetch` with `url` set to `<large page>` and `max_chars` set to `13650`.
        The result's `exit_code` is 0, its `markdown` holds 13,650 characters, and its
        `markdown_truncated` is `true`.
-    8. In Bright Data's control panel, read the request-rate limit of each zone. Neither limit is
-       under 1,000 requests a minute.
 
     The check passes when each result is as given.

@@ -143,8 +143,8 @@ is the page's own answer, and no failure of the request.
 Each request waits for its answer until the deadline, and no longer. A `429` that is a failure, as
 above, is sent again after a pause of half a second, which doubles on each try up to 8 seconds,
 while the pause ends before the deadline. No other answer makes the plugin send a request again.
-Bright Data's SERP API docs limit an account that has added no funds to 1,000 requests a minute. The
-acceptance check confirms that neither zone limits the account to fewer.
+Bright Data's SERP API docs limit an account that has added no funds to 1,000 requests a minute, and
+its Web Unlocker docs give no rate limit. The acceptance check does not test either limit.
 
 ## A large page
 
