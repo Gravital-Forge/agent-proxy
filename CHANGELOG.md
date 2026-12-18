@@ -2,6 +2,14 @@
 
 This file holds one entry per release, newest first.
 
+## 0.9.0
+
+- The [hcp-terraform](plugins/hcp-terraform/README.md) plugin's `plan_summary` returns a run's plan
+  counts, and the address and actions of each resource the plan changes. It reduces the plan's JSON
+  inside the cage, so no plan value reaches a result. Its `run_wait` polls a run until its status is
+  final or its wait runs out, and returns each status change it saw. Both actions only read, as
+  [The actions](plugins/hcp-terraform/README.md#the-actions) gives.
+
 ## 0.8.0
 
 - The [brightdata](plugins/brightdata/README.md) plugin searches Google through Bright Data's SERP

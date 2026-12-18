@@ -187,17 +187,19 @@ README.
     `git -C <checkout> worktree remove <root>/attach-check`.
 
 11. **The workspace list with a real token.** This check shows that, with a real token and a grant
-    whose `HCP_TERRAFORM_WORKSPACES` names one workspace, the hcp-terraform plugin's `run_list` and
-    `plan_log` succeed on that workspace, and each is refused on another workspace the token
-    reaches.
+    whose `HCP_TERRAFORM_WORKSPACES` names one workspace, the hcp-terraform plugin's `run_list`,
+    `plan_log`, `plan_summary`, and `run_wait` succeed on that workspace. `run_list`, `plan_log`,
+    and `plan_summary` are refused on another workspace the token reaches. It also confirms that the
+    token can read a plan's JSON, on the download host the plugin allows.
 
     Store a real HCP Terraform API token as the credential `hcp-terraform-token`, as
     [The first start](deployment.md#the-first-start) stores each credential. Take two workspaces the
     token can read, `<listed>` and `<unlisted>`, each as `organization/name`, and one run of each
     whose plan has finished, `<listed run>` and `<unlisted run>`. Pick `<listed run>` from the
-    workspace's 20 newest runs. Give `hcp-terraform.run_list` and `hcp-terraform.plan_log` grants
-    shaped like those in `examples/instance.yaml`, with `HCP_TERRAFORM_WORKSPACES: "<listed>"`. Put
-    the config in force as [Changing the config](deployment.md#changing-the-config) gives.
+    workspace's 20 newest runs. Give `hcp-terraform.run_list`, `hcp-terraform.plan_log`,
+    `hcp-terraform.plan_summary`, and `hcp-terraform.run_wait` grants shaped like those in
+    `examples/instance.yaml`, with `HCP_TERRAFORM_WORKSPACES: "<listed>"`. Put the config in force
+    as [Changing the config](deployment.md#changing-the-config) gives.
 
     1. Through the agent's MCP client, call `hcp-terraform_run_list` with `organization` and
        `workspace` set to those of `<listed>`, and `limit` set to 20. The result's `exit_code` is 0,
@@ -211,6 +213,16 @@ README.
        [The actions](../plugins/hcp-terraform/README.md#the-actions) gives.
     4. Call `hcp-terraform_plan_log` with `run_id` set to `<unlisted run>`. The result's `exit_code`
        is 2, and its `stderr` holds the refusal of step 2.
+    5. Call `hcp-terraform_plan_summary` with `run_id` set to `<listed run>`. The result's
+       `exit_code` is 0. Its `summary.resources` is a list, and it matches the resources that the
+       run's page in HCP Terraform lists as changing. Its `summary.resources_unavailable` is null.
+       This confirms that the token can read the plan's JSON, and that the JSON's download is on the
+       host that the hcp-terraform plugin's
+       [Where the token goes](../plugins/hcp-terraform/README.md#where-the-token-goes) gives.
+    6. Call `hcp-terraform_plan_summary` with `run_id` set to `<unlisted run>`. The result's
+       `exit_code` is 2, and its `stderr` holds the refusal of step 2.
+    7. Call `hcp-terraform_run_wait` with `run_id` set to `<listed run>` and `wait_seconds` set to
+       30. The result's `exit_code` is 0, and its `run.final` is true.
 
     The check passes when each result is as given.
 

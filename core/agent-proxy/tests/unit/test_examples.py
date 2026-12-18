@@ -38,7 +38,7 @@ def test_example_github_grants_name_the_hosts_their_actions_reach() -> None:
 
 
 def test_example_hcp_terraform_grants_name_its_two_hosts() -> None:
-    """Each example hcp-terraform grant names the API host and the log host."""
+    """Each example hcp-terraform grant names the API host and the archivist host."""
     config = load_config(EXAMPLE_CONFIG)
 
     hcp_terraform_domains = {
@@ -54,6 +54,8 @@ def test_example_hcp_terraform_grants_name_its_two_hosts() -> None:
         "hcp-terraform.run_view": hosts,
         "hcp-terraform.plan_log": hosts,
         "hcp-terraform.apply_log": hosts,
+        "hcp-terraform.plan_summary": hosts,
+        "hcp-terraform.run_wait": hosts,
     }
 
 
