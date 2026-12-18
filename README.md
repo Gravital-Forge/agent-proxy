@@ -72,7 +72,7 @@ Each plugin is an image whose actions run in a cage. The repository holds these 
 | ------------------------------------------------ | --------------------------------------------- |
 | [git](plugins/git/README.md)                     | git and git LFS                               |
 | [github](plugins/github/README.md)               | gh, the GitHub CLI                            |
-| [hcp-terraform](plugins/hcp-terraform/README.md) | Scripts that read HCP Terraform runs and logs |
+| [hcp-terraform](plugins/hcp-terraform/README.md) | Scripts that read HCP Terraform runs          |
 | [github-app](plugins/github-app/README.md)       | A provider of GitHub App installation tokens  |
 | [neon](plugins/neon/README.md)                   | Scripts that make short-lived Neon branches   |
 | [agentmail](plugins/agentmail/README.md)         | Scripts that send, reply to, and read mail    |
