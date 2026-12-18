@@ -1,4 +1,4 @@
-"""The HTTP layer: GETs to the HCP Terraform API and to its log host.
+"""The HTTP layer: GETs to the HCP Terraform API, its log host, and its download host.
 
 Every opener keeps urllib's proxy handler, which reads HTTPS_PROXY, and its
 default TLS context, which reads SSL_CERT_FILE.
@@ -19,6 +19,7 @@ from hcp_terraform_plugin.errors import ApiError, RefusalError
 
 BASE_URL = "https://app.terraform.io/api/v2"
 LOG_HOST = "archivist.terraform.io"
+DOWNLOAD_HOST = LOG_HOST
 CREDENTIAL_ENV_NAME = "TFE_TOKEN"
 USER_AGENT = "agent-proxy-hcp-terraform-plugin"
 TIMEOUT_SECONDS = 30
@@ -55,20 +56,55 @@ def get_json(path: str, query: Mapping[str, str] | None = None) -> dict[str, obj
         ApiError: the answer is not a 2xx holding a JSON object, or the
             request failed.
     """
-    token = _token()
     url = f"{BASE_URL}{path}"
     if query:
         url = f"{url}?{urllib.parse.urlencode(query)}"
-    request = urllib.request.Request(  # noqa: S310 - the URL is built from the BASE_URL constant
-        url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.api+json",
-            "User-Agent": USER_AGENT,
-        },
-    )
+    request = _token_request(url)
     body = _send(urllib.request.build_opener(_NoRedirect()), request, path)
     return _json_object(path, body)
+
+
+def get_redirect(path: str) -> str:
+    """Return the Location HCP Terraform's redirect answers GET path with.
+
+    The request carries the token and follows no redirect, so the token goes
+    to the API host and nowhere else.
+
+    Raises:
+        RefusalError: TFE_TOKEN is unset or empty, or holds a character
+            that is not visible ASCII.
+        ApiError: the answer is not a 3xx holding a Location, or the request
+            failed.
+    """
+    request = _token_request(f"{BASE_URL}{path}")
+    try:
+        return _redirect_location(request, path)
+    except (OSError, http.client.HTTPException) as error:
+        raise ApiError(f"GET {path} failed: {error}") from error
+
+
+def get_download(url: str) -> bytes:
+    """Return the body of the plan JSON download at url.
+
+    The request carries no token and may follow redirects. url is signed: a
+    short-lived credential to a document that holds secret values, so no
+    reason quotes its path, its query, or the answer's body.
+
+    Raises:
+        RefusalError: url is not https on the download host.
+        ApiError: the answer is not a 2xx, or the request failed.
+    """
+    _check_download_url(url)
+    request = urllib.request.Request(  # noqa: S310 - the scheme and host are checked above
+        url, headers={"User-Agent": USER_AGENT}
+    )
+    try:
+        return _download_body(request)
+    except (OSError, http.client.HTTPException) as error:
+        # http.client's InvalidURL quotes the whole request target.
+        raise ApiError(
+            f"the plan JSON download failed: {type(error).__name__}"
+        ) from None
 
 
 def get_log(url: str) -> str:
@@ -119,6 +155,91 @@ def _token() -> str:
             f"{CREDENTIAL_ENV_NAME} holds a character that is not visible ASCII"
         )
     return token
+
+
+def _token_request(url: str) -> urllib.request.Request:
+    """Return a GET of url that carries the token.
+
+    Raises:
+        RefusalError: TFE_TOKEN is unset or empty, or holds a character
+            that is not visible ASCII.
+    """
+    token = _token()
+    return urllib.request.Request(  # noqa: S310 - every caller builds url from BASE_URL
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.api+json",
+            "User-Agent": USER_AGENT,
+        },
+    )
+
+
+def _redirect_location(request: urllib.request.Request, path: str) -> str:
+    """Send request without following redirects, and return its 3xx's Location.
+
+    Raises:
+        ApiError: the answer is not a 3xx holding a Location.
+    """
+    try:
+        response = urllib.request.build_opener(_NoRedirect()).open(
+            request, timeout=TIMEOUT_SECONDS
+        )
+    except urllib.error.HTTPError as answer:
+        with answer:
+            if not 300 <= answer.code < 400:
+                raise ApiError(
+                    _answer_reason(path, answer.code, answer.read()),
+                    status=answer.code,
+                ) from answer
+            location = answer.headers.get("Location")
+            if location is None:
+                raise ApiError(
+                    f"GET {path} answered {answer.code} with no Location",
+                    status=answer.code,
+                ) from answer
+            return location
+    with response:
+        raise ApiError(
+            f"GET {path} answered {response.status}, not a redirect",
+            status=response.status,
+        )
+
+
+def _check_download_url(url: str) -> None:
+    """Refuse url unless it is https on the download host.
+
+    Raises:
+        RefusalError: url does not parse, or is not https on the download
+            host. The reason names its scheme and host alone.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        hostname = parts.hostname or ""
+    except ValueError:
+        raise RefusalError("the plan JSON download URL does not parse") from None
+    if parts.scheme != "https" or parts.netloc != DOWNLOAD_HOST:
+        raise RefusalError(
+            f"the plan JSON download URL is {parts.scheme}://{hostname}, "
+            f"not https on {DOWNLOAD_HOST}"
+        )
+
+
+def _download_body(request: urllib.request.Request) -> bytes:
+    """Send request, and return the body of its 2xx answer.
+
+    Raises:
+        ApiError: the answer is not a 2xx. The reason names its status alone.
+    """
+    try:
+        response = urllib.request.build_opener().open(request, timeout=TIMEOUT_SECONDS)
+    except urllib.error.HTTPError as answer:
+        with answer:
+            raise ApiError(
+                f"the plan JSON download answered {answer.code}", status=answer.code
+            ) from None
+    with response:
+        return response.read()
 
 
 def _send(

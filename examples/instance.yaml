@@ -102,3 +102,13 @@ scopes:
         domains: [app.terraform.io, archivist.terraform.io]
         credentials: {hcp-terraform-token: {env: TFE_TOKEN}}
         env: {HCP_TERRAFORM_WORKSPACES: *workspaces}
+      hcp-terraform.plan_summary:
+        roots: []
+        domains: [app.terraform.io, archivist.terraform.io]
+        credentials: {hcp-terraform-token: {env: TFE_TOKEN}}
+        env: {HCP_TERRAFORM_WORKSPACES: *workspaces}
+      hcp-terraform.run_wait:
+        roots: []
+        domains: [app.terraform.io, archivist.terraform.io]
+        credentials: {hcp-terraform-token: {env: TFE_TOKEN}}
+        env: {HCP_TERRAFORM_WORKSPACES: *workspaces}
