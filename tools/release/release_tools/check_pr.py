@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from release_tools.changelog import CHANGELOG
 from release_tools.fragments import (
     CHANGES_DIR,
     FragmentScan,
@@ -12,7 +13,6 @@ from release_tools.git import Git
 RELEASE_BRANCH_PREFIX = "release/"
 NO_RELEASE_LABEL = "no-release"
 SHIPPED_PREFIXES = ("core/", "plugins/")
-CHANGELOG = "CHANGELOG.md"
 
 RELEASE_BRANCH_REASON = "a release/ branch, where only the fragment rules apply"
 FRAGMENT_ADDED_REASON = "a fragment is added"
