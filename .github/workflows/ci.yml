@@ -126,3 +126,20 @@ jobs:
             echo "the instance image does not hold AGENT_PROXY_VERIFIER_IMAGE=$verifier" >&2
             exit 1
           fi
+  # The required-checks ruleset requires this job alone, so it needs every
+  # other job in this file.
+  gate:
+    if: always()
+    needs: [lint-md, discover, check, manifest-check, images]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every other job succeeded or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [[ "$result" != success && "$result" != skipped ]]; then
+              echo "a job the gate needs ended as '$result'" >&2
+              exit 1
+            fi
+          done
