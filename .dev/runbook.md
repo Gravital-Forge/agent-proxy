@@ -1,17 +1,15 @@
 # runbook binding
 
-Every agent-proxy release runbook and every agent-proxy deployment runbook carries one image check:
-a step that proves each image in the release's notes pulls from GHCR without a sign-in. When an
-image is private, the check's own output tells the operator how to make it public and to run the
-step again.
+Every agent-proxy deployment runbook carries one image check: a step that proves each image in the
+release's notes pulls from GHCR without a sign-in. When an image is private, the check's own output
+tells the operator how to make it public and to run the step again.
 
 ## How to use it
 
-- A **release runbook** publishes an agent-proxy release. A **deployment runbook** installs
-  agent-proxy or upgrades an instance onto a release. Every one written under this project carries
-  the image check exactly once.
-- In a release runbook, the image check follows the step that waits for the release workflow's run
-  to succeed. In a deployment runbook, it precedes the first step that pulls an image.
+- A **deployment runbook** installs agent-proxy or upgrades an instance onto a release. Every one
+  written under this project carries the image check exactly once. A release has no runbook: merging
+  its release pull request publishes it, as `CONTRIBUTING.md` gives under "Changes and releases".
+- The image check precedes the first step that pulls an image.
 - The image check is a `command` step:
   - Its packet file is `check-images.sh`: the script under "The script", copied verbatim and marked
     executable. The step lists it in its `files` array: `"files": ["check-images.sh"]`.

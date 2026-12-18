@@ -20,9 +20,10 @@ what that plugin's unit tests need on the host.
 
 ## The packages
 
-A directory under `core/` or `plugins/` that holds a `pyproject.toml` is its own uv package, with
-its tests inside it. Run a package's checks from the package's own directory. The repository root
-holds no `pyproject.toml`.
+A directory under `core/`, `plugins/`, or `tools/` that holds a `pyproject.toml` is its own uv
+package, with its tests inside it. Run a package's checks from the package's own directory. The
+repository root holds no `pyproject.toml`. The core and plugin packages ship in the published
+images. A package under `tools/` serves the repository and ships in no image.
 
 ## The checks
 
@@ -49,7 +50,10 @@ uvx rumdl@<version> check .
 CI runs on each pull request and each push to `main`. Its jobs run `poe lint` and `poe test` in
 every package, run the Markdown lint, check the manifest of each plugin image as [Plugins](#plugins)
 gives, and build the release images as [Published images](docs/architecture.md#published-images)
-gives. The integration tests run outside CI, because they need a rootless daemon.
+gives. Its `gate` job passes only when every other job passed or was skipped, so `gate` is the one
+required check that stands for the whole workflow. The `changes` workflow runs the fragment check on
+each pull request, as [Changes and releases](#changes-and-releases) gives. The integration tests run
+outside CI, because they need a rootless daemon.
 
 ### What a test leaves behind
 
@@ -115,6 +119,37 @@ manifest and the `describe` script that prints it, its scripts, its tests, and i
 [Writing a plugin](docs/writing-a-plugin.md) gives what the image holds, and how to write and check
 its manifest.
 
+## Changes and releases
+
+A pull request that changes a shipped path, which is any path under `core/` or `plugins/`, adds a
+change fragment.
+
+A fragment is the file `changes/<slug>.<level>.md`. The slug holds lowercase letters, digits, and
+hyphens, and starts with a letter or a digit. The level is `patch` or `minor`, and it sets the next
+version. The body is the changelog bullets, written as `CHANGELOG.md` gives its entries, and it is
+never empty. Write each link's target from the repository root, because the bullets move into
+`CHANGELOG.md` at that root. A fragment has no front matter. Below 1.0, a breaking change takes
+`minor`.
+
+A change to a shipped path that needs no note of its own takes the `no-release` label instead of a
+fragment. A test-only change is one. A Dependabot update is another: Dependabot labels its own pull
+requests, and the update ships with the next release.
+
+The `fragments` job of the `changes` workflow enforces these rules. It runs
+`python -m release_tools check-pr` from `tools/release`, which judges the pull request and prints
+one line that names the rule that passed, or one line for each error. Every entry of `changes/` must
+be a fragment with a body. `CHANGELOG.md` changes only on a `release/` branch, and a `release/`
+branch skips the shipped-path rule.
+
+A release pull request, from the branch `release/next`, writes the entry. To rebuild it from the
+fragments on `main`, run `python -m release_tools assemble` from `tools/release`. The command takes
+the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and the next
+patch otherwise. It writes the entry into `CHANGELOG.md`, lists the bullets in the order in which
+the fragments merged, and deletes the fragments it used. It works below 1.0 only, so going to 1.0 is
+the operator's step. Merging the release pull request publishes the release through
+`.github/workflows/release.yml`, which [Published images](docs/architecture.md#published-images)
+describes.
+
 ## Pins
 
 Dependabot, configured in `.github/dependabot.yml`, proposes updates for three kinds of pin: the
@@ -147,7 +182,11 @@ Then change the pin in each of these places:
 - `core/verifier/` holds the in-cage root verifier: its Go source, its tests, and the Dockerfile
   that builds it into a static executable.
 - `plugins/` holds one uv package for each plugin.
+- `tools/` holds the uv packages that serve the repository. `tools/release/` holds the fragment
+  check and the release commands.
+- `changes/` holds the change fragments that await the next release.
 - `docs/` holds the product's documents: how it works, how to deploy and check it, its reference,
   and how to write a plugin.
 - `examples/` holds a sample instance config.
-- `.github/` holds the CI and release workflows, the Dependabot config, and the branch rulesets.
+- `.github/` holds the CI, change-check, and release workflows, the Dependabot config, and the
+  repository rulesets.
