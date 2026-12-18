@@ -13,7 +13,7 @@ from hcp_terraform_plugin.errors import ApiError, RefusalError
 BASE = "https://app.terraform.io/api/v2"
 TOKEN = "unit-token"
 LOG_URL = "https://archivist.terraform.io/v1/object/abc123"
-JSON_OUTPUT_PATH = "/plans/plan-1/json-output"
+JSON_OUTPUT_PATH = "/plans/plan-1/json-output-redacted"
 JSON_OUTPUT_URL = f"{BASE}{JSON_OUTPUT_PATH}"
 DOWNLOAD_URL = "https://archivist.terraform.io/v1/object/SIGNED-PATH?sig=SIGNED-QUERY"
 NOT_FOUND = b'{"errors":[{"status":"404","title":"not found"}]}'

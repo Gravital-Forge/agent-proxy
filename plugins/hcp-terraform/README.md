@@ -88,9 +88,11 @@ and the counts still come back. The reasons are these:
 - `the plan JSON is not a JSON object` when the download's body is not one.
 - `the plan JSON's resource_changes is not a list` when that member is present and is not a list.
 
-HCP Terraform lets only a user or team token with admin access to the workspace read a plan's JSON.
-With any other token, `plan_summary` still returns the counts, with `resources` null and the reason
-HCP Terraform's answer gave.
+`plan_summary` reads the plan's JSON from the plan's `json-output-redacted`. HashiCorp does not
+document that endpoint. The Terraform CLI reads it for a run in HCP Terraform. The endpoint needs a
+token that can read the run, not admin access to the workspace. When HCP Terraform refuses the token or
+the plan, `plan_summary` still returns the counts, with `resources` null and the reason HCP
+Terraform's answer gave.
 
 [Where the token goes](#where-the-token-goes) gives how the plugin reads the plan JSON. A download
 URL that is not `https` on `archivist.terraform.io` is refused, as [Refusals](#refusals) gives.
@@ -208,11 +210,12 @@ calls fail it: a `run_id`, `organization`, or `workspace` in another form, a `li
   `https://app.terraform.io/api/v2` is a constant in `api.py`, never read from input or the
   environment.
 - A request that carries the token follows no redirect, so the token never follows a redirect to
-  another host. A 3xx answer is a failure, except the answer to a plan's `json-output`.
-- `plan_summary` reads a plan's JSON in two steps. Its request for the plan's `json-output` carries
-  the token, and follows no redirect: the plugin reads the `Location` of the 3xx answer. It checks
-  that the `Location`'s scheme is `https` and its host is exactly `archivist.terraform.io`, refuses
-  any other, and then fetches it with no `Authorization` header. The download may follow a redirect.
+  another host. A 3xx answer is a failure, except the answer to a plan's `json-output-redacted`.
+- `plan_summary` reads a plan's JSON in two steps. Its request for the plan's `json-output-redacted`
+  carries the token, and follows no redirect: the plugin reads the `Location` of the 3xx answer. It
+  checks that the `Location`'s scheme is `https` and its host is exactly `archivist.terraform.io`,
+  refuses any other, and then fetches it with no `Authorization` header. The download may follow a
+  redirect.
 - The `Location` is a signed URL that HCP Terraform issues for a short time. It is a credential to a
   document that holds the plan's values, secrets among them. So no result or reason quotes the URL,
   its path, or the download's body.
@@ -278,10 +281,10 @@ reads a file.
   Docker.
 - `tests/fake-api/` builds a fake `app.terraform.io` and `archivist.terraform.io`, which runs on an
   internal network under both names, with a certificate for both from its own test CA. It serves the
-  organization `o` with the workspaces `listed` and `other`. The listed plan's `json-output` answers
-  307 to a plan JSON on the fake `archivist.terraform.io`, whose values hold a marker string. The
-  fake answers HEAD, POST, PUT, PATCH, and DELETE with 405, and logs each request's method, host,
-  path, and `Authorization` header.
+  organization `o` with the workspaces `listed` and `other`. The listed plan's
+  `json-output-redacted` answers 307 to a plan JSON on the fake `archivist.terraform.io`, whose
+  values hold a marker string. The fake answers HEAD, POST, PUT, PATCH, and DELETE with 405, and
+  logs each request's method, host, path, and `Authorization` header.
 - `tests/integration/` builds the plugin image, the core's verifier image, and the fake, and runs
   each action in a real cage through the core's runner, a cage that trusts the fake's CA through
   `SSL_CERT_FILE`. It shows that every request is a GET, that the token reaches only the API host,

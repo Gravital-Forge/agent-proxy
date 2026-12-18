@@ -34,7 +34,7 @@ VALID_INPUTS: dict[str, dict[str, object]] = {
 RUN_ACTIONS = ["run_view", "plan_log", "apply_log", "plan_summary", "run_wait"]
 SECRET = "secret-token"
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
-JSON_OUTPUT_PATH = "/plans/plan-1/json-output"
+JSON_OUTPUT_PATH = "/plans/plan-1/json-output-redacted"
 DOWNLOAD_URL = "https://archivist.terraform.io/v1/object/SIGNED-PATH?sig=SIGNED-QUERY"
 PLAN_SECRET = "plan-secret-value"
 PLAN_COUNTS = {

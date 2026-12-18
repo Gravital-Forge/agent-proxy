@@ -187,14 +187,14 @@ def test_run_wait_returns_on_the_first_poll_of_a_final_run(
 def test_the_plan_json_is_downloaded_with_no_token(
     run_action: RunAction, fake_api_log: FakeApiLog
 ) -> None:
-    """The json-output request carries the token; the download it points to, none."""
+    """The json-output-redacted request carries the token; its download, none."""
     run_action("plan_summary", LISTED_RUN, env=LISTED)
 
     requests = fake_api_log()
     assert {
         "method": "GET",
         "host": API_HOST,
-        "path": "/api/v2/plans/plan-listed/json-output",
+        "path": "/api/v2/plans/plan-listed/json-output-redacted",
         "authorization": f"Bearer {TFE_TOKEN}",
     } in requests
     assert {

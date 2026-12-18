@@ -6,9 +6,9 @@ names.
 
 It serves organization o with two workspaces, listed and other, a run in each,
 the listed run's plan, apply, and ingress attributes, and the plan log and the
-apply log. The listed plan's json-output answers 307 to its plan JSON on the
-archivist, a document whose values hold PLAN_SECRET and whose resource_changes
-hold a create, a replace, and a no-op.
+apply log. The listed plan's json-output-redacted answers 307 to its plan JSON
+on the archivist, a document whose values hold PLAN_SECRET and whose
+resource_changes hold a create, a replace, and a no-op.
 
 It prints one JSON line for each GET, HEAD, POST, PUT, PATCH, or DELETE, with
 the method, the Host header, the path with its query, and the Authorization
@@ -82,7 +82,7 @@ RUN_OTHER = {
 }
 PLAN_LOG_URL = "https://archivist.terraform.io/v1/object/plan-listed-log"
 APPLY_LOG_URL = "https://archivist.terraform.io/v1/object/apply-listed-log"
-PLAN_JSON_OUTPUT_PATH = "/api/v2/plans/plan-listed/json-output"
+PLAN_JSON_OUTPUT_PATH = "/api/v2/plans/plan-listed/json-output-redacted"
 PLAN_JSON_PATH = "/v1/object/plan-listed-json"
 PLAN_JSON_URL = f"https://archivist.terraform.io{PLAN_JSON_PATH}"
 PLAN_SECRET = "plan-secret-value"

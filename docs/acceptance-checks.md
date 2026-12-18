@@ -193,8 +193,8 @@ README.
     token can read a plan's JSON, on the download host the plugin allows.
 
     Store a real HCP Terraform API token as the credential `hcp-terraform-token`, as
-    [The first start](deployment.md#the-first-start) stores each credential. Use a user or team
-    token with admin access to `<listed>`, the token that the hcp-terraform plugin's
+    [The first start](deployment.md#the-first-start) stores each credential. Use a token that can
+    read the runs of `<listed>`, which the hcp-terraform plugin's
     [`plan_summary`](../plugins/hcp-terraform/README.md#plan_summary) needs to read a plan's JSON.
     Take two workspaces the token can read, `<listed>` and `<unlisted>`, each as
     `organization/name`, and one run of each whose plan has finished, `<listed run>` and
@@ -220,8 +220,8 @@ README.
     5. Call `hcp-terraform_plan_summary` with `run_id` set to `<listed run>`. The result's
        `exit_code` is 0. Its `summary.resources` is a list, and it matches the resources that the
        run's page in HCP Terraform lists as changing. Its `summary.resources_unavailable` is null.
-       This confirms that the token can read the plan's JSON, and that the JSON's download is on the
-       host that the hcp-terraform plugin's
+       This confirms that the token can read the plan's JSON from the plan's `json-output-redacted`,
+       and that the JSON's download is on the host that the hcp-terraform plugin's
        [Where the token goes](../plugins/hcp-terraform/README.md#where-the-token-goes) gives.
     6. Call `hcp-terraform_plan_summary` with `run_id` set to `<unlisted run>`. The result's
        `exit_code` is 2, and its `stderr` holds the refusal of step 2.

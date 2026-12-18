@@ -272,7 +272,7 @@ def _plan_resources(plan: object) -> dict[str, object]:
     """
     try:
         plan_id = api.safe_id(_member(plan, "id"))
-        location = api.get_redirect(f"/plans/{plan_id}/json-output")
+        location = api.get_redirect(f"/plans/{plan_id}/json-output-redacted")
         body = api.get_download(location)
     except ApiError as failure:
         if failure.status == NO_CONTENT:
