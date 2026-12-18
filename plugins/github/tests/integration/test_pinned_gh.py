@@ -15,6 +15,14 @@ FAILED_STEP_LOG = (
 )
 LISTED = {"GITHUB_REPOS": "o/n"}
 NEW_TAG_SHA = "0123456789abcdef0123456789abcdef01234567"
+MERGE_GRANTED = {
+    **LISTED,
+    "GITHUB_MERGE_HEAD_PREFIXES": "release/",
+    "GITHUB_MERGE_METHOD": "squash",
+}
+OPEN_RELEASE_HEAD = "a" * 40
+RACE_READ_HEAD = "b" * 40
+UNREVIEWED_HEAD = "f" * 40
 ASSET_URL = "https://github.com/user-attachments/assets/fake-"
 MEDIA_FILES = ("demo.png", "second.png", "demo.mp4", "upload-fails.png")
 PROOF_BODY = """## Proof
@@ -456,6 +464,105 @@ def test_run_rerun_without_an_event_list_sends_no_request(
 
     assert result["exit_code"] == 2
     assert requests_under_run(fake_api_log, 21) == []
+
+
+@pytest.fixture
+def run_merge_action(
+    run_action: RunAction,
+    plugin_image: str,
+    fake_api_network: str,
+    fake_api_ca: Path,
+) -> Callable[[int, str], Mapping[str, object]]:
+    """A runner of pr_merge on o/n through the pinned gh against the fake.
+
+    It takes the pull request's number and the head_sha, and returns the
+    action's result. The grant's GITHUB_MERGE_HEAD_PREFIXES is release/ and its
+    GITHUB_MERGE_METHOD is squash.
+    """
+    network = CageNetwork(
+        name=fake_api_network, environment={"SSL_CERT_FILE": str(fake_api_ca)}
+    )
+
+    def run(pr_number: int, head_sha: str) -> Mapping[str, object]:
+        outcome = run_action(
+            "pr_merge",
+            {"repo": "o/n", "pr_number": pr_number, "head_sha": head_sha},
+            image=plugin_image,
+            roots=[Root(path=str(fake_api_ca.parent), mode="ro")],
+            network=network,
+            env=MERGE_GRANTED,
+        )
+        return outcome.content
+
+    return run
+
+
+def requests_logged(fake_api_log: FakeApiLog) -> list[object]:
+    """Return each request the fake logged, in order."""
+    return [entry["request"] for entry in fake_api_log() if "request" in entry]
+
+
+def merges_logged(fake_api_log: FakeApiLog) -> list[object]:
+    """Return the decoded body of each merge the fake logged, in order."""
+    return [entry["merge"] for entry in fake_api_log() if "merge" in entry]
+
+
+def test_pr_merge_reads_the_pull_request_then_puts_the_sha_and_the_method(
+    run_merge_action: Callable[[int, str], Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+) -> None:
+    """The pinned gh reads pull request 51 on release/next, then sends one merge.
+
+    gh sends the -f fields of the PUT as a JSON body.
+    """
+    result = run_merge_action(51, OPEN_RELEASE_HEAD)
+
+    assert result["exit_code"] == 0
+    assert requests_logged(fake_api_log) == [
+        "GET /repos/o/n/pulls/51",
+        "PUT /repos/o/n/pulls/51/merge",
+    ]
+    assert merges_logged(fake_api_log) == [
+        {"sha": OPEN_RELEASE_HEAD, "merge_method": "squash"}
+    ]
+
+
+def test_pr_merge_returns_the_fakes_409_for_a_head_that_moved_after_the_read(
+    run_merge_action: Callable[[int, str], Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+) -> None:
+    """Pull request 53 reads with the head the caller names, then refuses its merge.
+
+    The action's own check passes, so the result is gh's: the fake's 409 for
+    a merge whose sha is not the head, as GitHub answers a push that lands
+    between the read and the merge.
+    """
+    result = run_merge_action(53, RACE_READ_HEAD)
+
+    assert result["exit_code"] == 1
+    assert "HTTP 409" in str(result["stderr"])
+    assert requests_logged(fake_api_log) == [
+        "GET /repos/o/n/pulls/53",
+        "PUT /repos/o/n/pulls/53/merge",
+    ]
+
+
+def test_pr_merge_refuses_a_head_other_than_head_sha_after_the_read_alone(
+    run_merge_action: Callable[[int, str], Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+) -> None:
+    """Pull request 51 reads with a head other than head_sha, so no merge is sent."""
+    result = run_merge_action(51, UNREVIEWED_HEAD)
+
+    assert result == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            f"github plugin refused: pull request 51 has the head {OPEN_RELEASE_HEAD}, "
+            "not head_sha\n"
+        ),
+    }
+    assert requests_logged(fake_api_log) == ["GET /repos/o/n/pulls/51"]
 
 
 @pytest.mark.parametrize(

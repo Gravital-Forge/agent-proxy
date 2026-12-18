@@ -8,6 +8,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from email.message import Message
 from typing import IO, NotRequired, TypedDict
 
@@ -28,6 +29,14 @@ TAG_NAMES_JQ = '.[].ref | ltrimstr("refs/tags/")'
 RERUN_EVENTS_ENV_NAME = "GITHUB_RERUN_EVENTS"
 EVENT_NAME = re.compile(r"[a-z_]+")
 RUN_EVENT_JQ = '.event // ""'
+MERGE_HEAD_PREFIXES_ENV_NAME = "GITHUB_MERGE_HEAD_PREFIXES"
+MERGE_METHOD_ENV_NAME = "GITHUB_MERGE_METHOD"
+BRANCH_PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+MERGE_METHODS = ("squash", "merge", "rebase")
+PR_HEAD_JQ = (
+    "{state, head_ref: .head.ref, head_sha: .head.sha, "
+    "head_repo: .head.repo.full_name, base_repo: .base.repo.full_name}"
+)
 
 
 class RefusalError(Exception):
@@ -117,6 +126,23 @@ class RunRerunInput(TypedDict):
     repo: str
     run_id: float
     failed_only: NotRequired[bool]
+
+
+class PrMergeInput(TypedDict):
+    repo: str
+    pr_number: float
+    head_sha: str
+
+
+@dataclass(frozen=True)
+class PullRequestHead:
+    """What pr_merge reads of a pull request before it merges."""
+
+    state: str
+    head_ref: str
+    head_sha: str
+    head_repo: str | None
+    base_repo: str
 
 
 def run_gh(args: Sequence[str]) -> ScriptResult:
@@ -512,6 +538,138 @@ def run_rerun(arguments: RunRerunInput) -> ScriptResult:
     return run_gh(["api", "-X", "POST", f"{run_path}/{endpoint}"])
 
 
+def _merge_head_prefixes(environ: Mapping[str, str]) -> list[str]:
+    """Return the branch prefixes environ's GITHUB_MERGE_HEAD_PREFIXES lists, in order.
+
+    The value is split on commas, each entry stripped, and empty entries
+    dropped.
+
+    Raises:
+        RefusalError: the variable is unset, names no entry, or holds an
+            entry that is not a branch prefix.
+    """
+    entries = environ.get(MERGE_HEAD_PREFIXES_ENV_NAME, "").split(",")
+    stripped = [entry.strip() for entry in entries if entry.strip()]
+    if not stripped:
+        raise RefusalError(
+            f"{MERGE_HEAD_PREFIXES_ENV_NAME} is not set or names no prefix; "
+            "the grant's env sets it"
+        )
+    for entry in stripped:
+        if not BRANCH_PREFIX.fullmatch(entry):
+            raise RefusalError(
+                f"{MERGE_HEAD_PREFIXES_ENV_NAME} entry '{entry}' is not a branch prefix"
+            )
+    return stripped
+
+
+def _merge_method(environ: Mapping[str, str]) -> str:
+    """Return environ's GITHUB_MERGE_METHOD, stripped.
+
+    Raises:
+        RefusalError: the variable is unset or blank, or is not squash,
+            merge, or rebase.
+    """
+    method = environ.get(MERGE_METHOD_ENV_NAME, "").strip()
+    if not method:
+        raise RefusalError(
+            f"{MERGE_METHOD_ENV_NAME} is not set; "
+            "the grant's env sets it to squash, merge, or rebase"
+        )
+    if method not in MERGE_METHODS:
+        raise RefusalError(
+            f"{MERGE_METHOD_ENV_NAME} '{method}' is not squash, merge, or rebase"
+        )
+    return method
+
+
+def pull_request_head(number: str, stdout: str) -> PullRequestHead:
+    """Return the head that pr_merge's read of pull request number printed.
+
+    Raises:
+        RefusalError: stdout is not a JSON object of a string state, head_ref,
+            head_sha, and base_repo, and a string or null head_repo.
+    """
+    reason = f"pull request {number} printed no head to check"
+    try:
+        fields = json.loads(stdout)
+    except (ValueError, RecursionError) as error:
+        raise RefusalError(reason) from error
+    match fields:
+        case {
+            "state": str(state),
+            "head_ref": str(head_ref),
+            "head_sha": str(head_sha),
+            "head_repo": str() | None as head_repo,
+            "base_repo": str(base_repo),
+        }:
+            return PullRequestHead(state, head_ref, head_sha, head_repo, base_repo)
+    raise RefusalError(reason)
+
+
+def _check_mergeable(
+    number: str, head: PullRequestHead, prefixes: Sequence[str], head_sha: str
+) -> None:
+    """Refuse a pull request by the first check it fails, or else return.
+
+    A fork's pull request is refused whatever its head branch, because a fork
+    names its branches freely.
+
+    Raises:
+        RefusalError: the pull request is not open, comes from another
+            repository, has a head branch no prefix starts, or has a head
+            other than head_sha.
+    """
+    if head.state != "open":
+        raise RefusalError(f"pull request {number} is {head.state}, not open")
+    if head.head_repo != head.base_repo:
+        raise RefusalError(f"pull request {number} comes from another repository")
+    if not head.head_ref.startswith(tuple(prefixes)):
+        raise RefusalError(
+            f"pull request {number} has the head branch '{head.head_ref}', "
+            f"which {MERGE_HEAD_PREFIXES_ENV_NAME} does not cover"
+        )
+    if head.head_sha != head_sha:
+        raise RefusalError(
+            f"pull request {number} has the head {head.head_sha}, not head_sha"
+        )
+
+
+def pr_merge(arguments: PrMergeInput) -> ScriptResult:
+    """Merge a pull request at head_sha by the grant's method, when the grant covers it.
+
+    gh reads the pull request first. A read that fails is the result, and no
+    merge is sent. The merge names head_sha, so GitHub refuses it when the head
+    moved after the read.
+
+    Raises:
+        RefusalError: GITHUB_MERGE_HEAD_PREFIXES or GITHUB_MERGE_METHOD is
+            unset or malformed, the read prints no head, or the pull request
+            fails a check before the merge.
+    """
+    prefixes = _merge_head_prefixes(os.environ)
+    method = _merge_method(os.environ)
+    number = _decimal(arguments["pr_number"])
+    pr_path = f"repos/{arguments['repo']}/pulls/{number}"
+    read = run_gh(["api", "--jq", PR_HEAD_JQ, pr_path])
+    if read["exit_code"] != 0:
+        return read
+    head = pull_request_head(number, read["stdout"])
+    _check_mergeable(number, head, prefixes, arguments["head_sha"])
+    return run_gh(
+        [
+            "api",
+            "-X",
+            "PUT",
+            f"{pr_path}/merge",
+            "-f",
+            f"sha={arguments['head_sha']}",
+            "-f",
+            f"merge_method={method}",
+        ]
+    )
+
+
 def pr_close(arguments: CloseInput) -> ScriptResult:
     """Close a pull request, with comment when it is not empty.
 
@@ -540,6 +698,7 @@ ACTIONS: Mapping[str, Callable[..., ScriptResult]] = {
     "tag_list": tag_list,
     "tag_create": tag_create,
     "run_rerun": run_rerun,
+    "pr_merge": pr_merge,
 }
 
 
