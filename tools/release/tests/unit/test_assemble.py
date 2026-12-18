@@ -23,6 +23,10 @@ LOG = (
     "changes/",
 )
 SHOW_CHANGELOG = ("cat-file", "blob", f"{REF}:CHANGELOG.md")
+IS_ANCESTOR = ("merge-base", "--is-ancestor", REF, "HEAD")
+NOT_ANCESTOR = ReleaseError(
+    "git merge-base --is-ancestor origin/main HEAD exited 1: no message"
+)
 REF_CHANGELOG = "# Changelog\n\n## 0.8.0\n\n- Eight.\n"
 WORKING_CHANGELOG = "# Changelog\n\n## 0.8.1\n\n- Stale.\n\n## 0.8.0\n\n- Eight.\n"
 
@@ -40,9 +44,15 @@ def _commit(number: int, *names: str) -> str:
     return f"{number:040d}\n\n{paths}"
 
 
-def _git(fragments: dict[str, str], log: str, tags: str = "v0.8.0\n") -> FakeGit:
+def _git(
+    fragments: dict[str, str],
+    log: str,
+    tags: str = "v0.8.0\n",
+    is_ancestor: str | Exception = "",
+) -> FakeGit:
     answers: dict[tuple[str, ...], str | Exception] = {
         LS_TREE: "".join(_blob(name) for name in fragments),
+        IS_ANCESTOR: is_ancestor,
         TAGS: tags,
         LOG: log,
         SHOW_CHANGELOG: REF_CHANGELOG,
@@ -69,8 +79,35 @@ def _entries(root: Path) -> list[str]:
 
 def test_no_fragment_is_nothing_to_release(root: Path) -> None:
     """With an empty changes/ at the ref, nothing is read further or written."""
-    assert assemble(FakeGit({LS_TREE: ""}), root, REF) is None
+    assert assemble(FakeGit({LS_TREE: "", IS_ANCESTOR: ""}), root, REF) is None
     assert _changelog(root) == WORKING_CHANGELOG
+
+
+def test_a_ref_head_has_not_merged_is_refused_and_nothing_is_written(
+    root: Path,
+) -> None:
+    """A fragment the branch never merged would stay on the ref after the release."""
+    (root / "changes" / "a.patch.md").write_text("- A.\n")
+    fragments = {"a.patch.md": "- A.\n", "b.patch.md": "- B.\n"}
+    git = _git(
+        fragments, _commit(1, "a.patch.md", "b.patch.md"), is_ancestor=NOT_ANCESTOR
+    )
+
+    with pytest.raises(ReleaseError) as raised:
+        assemble(git, root, REF)
+
+    assert str(raised.value) == (
+        "origin/main is not an ancestor of HEAD: merge origin/main first"
+    )
+    assert (_changelog(root), _entries(root)) == (WORKING_CHANGELOG, ["a.patch.md"])
+
+
+def test_an_unmerged_ref_is_refused_even_with_nothing_to_release(root: Path) -> None:
+    """The refusal does not wait for a fragment."""
+    git = FakeGit({LS_TREE: "", IS_ANCESTOR: NOT_ANCESTOR})
+
+    with pytest.raises(ReleaseError, match=r"^origin/main is not an ancestor of HEAD"):
+        assemble(git, root, REF)
 
 
 def test_a_bad_fragment_is_an_error_and_nothing_is_written(root: Path) -> None:

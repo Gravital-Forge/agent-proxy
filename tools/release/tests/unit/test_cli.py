@@ -109,7 +109,10 @@ def test_assemble_reads_head_by_default_and_may_find_nothing_to_release(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """With no fragment at HEAD, assemble prints nothing to release and exits 0."""
-    roots = _use_git(monkeypatch, FakeGit({_ls_tree("HEAD"): ""}))
+    git = FakeGit(
+        {_ls_tree("HEAD"): "", ("merge-base", "--is-ancestor", "HEAD", "HEAD"): ""}
+    )
+    roots = _use_git(monkeypatch, git)
 
     exit_code = cli.main(["assemble", "--repo-root", "/repo"])
 
@@ -137,6 +140,7 @@ def test_assemble_from_a_ref_prints_the_assembled_tag(
     git = FakeGit(
         {
             _ls_tree(ref): "100644 blob 1111\tchanges/a.minor.md\0",
+            ("merge-base", "--is-ancestor", ref, "HEAD"): "",
             ("cat-file", "blob", f"{ref}:changes/a.minor.md"): "- A.\n",
             ("tag", "--list", "v*"): "v0.8.0\n",
             log: f"{'1' * 40}\n\nchanges/a.minor.md\n",

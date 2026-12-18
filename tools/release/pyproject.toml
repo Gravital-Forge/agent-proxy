@@ -70,7 +70,7 @@ sequence = [
 
 [tool.poe.tasks.test]
 sequence = [
-    { cmd = "coverage run --source=release_tools -m pytest --showlocals tests/unit" },
+    { cmd = "coverage run --source=release_tools -m pytest --showlocals tests" },
     { cmd = "coverage report" },
 ]
 

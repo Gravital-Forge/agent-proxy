@@ -18,12 +18,14 @@ def assemble(git: Git, root: Path, ref: str) -> Version | None:
         The assembled version, or None when ref holds no fragment.
 
     Raises:
-        ReleaseError: an entry of changes/ is bad, no usable newest tag exists,
-            a fragment has no merge order, or the changelog holds the version.
+        ReleaseError: an entry of changes/ is bad, HEAD has not merged ref, no
+            usable newest tag exists, a fragment has no merge order, or the
+            changelog holds the version.
     """
     scan = read_fragments(git, ref)
     if scan.errors:
         raise ReleaseError("\n".join(scan.errors))
+    _require_merged(git, ref)
     if not scan.fragments:
         return None
     version = next_version(
@@ -39,6 +41,22 @@ def assemble(git: Git, root: Path, ref: str) -> Version | None:
     for fragment in ordered:
         (root / CHANGES_DIR / fragment.name).unlink(missing_ok=True)
     return version
+
+
+def _require_merged(git: Git, ref: str) -> None:
+    """Refuse a ref that is not an ancestor of HEAD.
+
+    The working tree loses only the fragments it holds, so a fragment of ref
+    that HEAD never merged would stay on ref and go into the next release too.
+    read_fragments has already resolved ref, so a failure here means git's
+    "not an ancestor" exit.
+    """
+    try:
+        git("merge-base", "--is-ancestor", ref, "HEAD")
+    except ReleaseError:
+        raise ReleaseError(
+            f"{ref} is not an ancestor of HEAD: merge {ref} first"
+        ) from None
 
 
 def in_merge_order(git: Git, ref: str, fragments: Sequence[Fragment]) -> list[Fragment]:

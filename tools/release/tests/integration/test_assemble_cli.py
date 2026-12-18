@@ -62,6 +62,23 @@ def test_a_bad_fragment_fails_and_changes_nothing(repo: Repo) -> None:
     assert repo.git("status", "--porcelain") == ""
 
 
+def test_a_ref_the_release_branch_has_not_merged_is_refused(repo: Repo) -> None:
+    """Without a merge of main, main's new fragment would stay and ship again."""
+    _released(repo)
+    repo.commit({"changes/a.patch.md": "- A.\n"})
+    repo.branch("release/next")
+    repo.switch("main")
+    repo.commit({"changes/b.patch.md": "- B.\n"})
+    repo.switch("release/next")
+
+    assert _assemble(repo, "main") == (
+        1,
+        "",
+        "main is not an ancestor of HEAD: merge main first\n",
+    )
+    assert repo.git("status", "--porcelain") == ""
+
+
 def test_assembling_from_a_ref_on_the_release_branch_equals_assembling_the_ref(
     repo: Repo,
 ) -> None:

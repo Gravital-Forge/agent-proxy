@@ -31,7 +31,8 @@ Each package declares its checks as poe tasks in its `pyproject.toml`. Run them 
 directory:
 
 - `poe lint` runs ruff's lint and its format check. In the core package, it also runs shellcheck.
-- `poe test` runs the unit tests under coverage, then prints the coverage report.
+- `poe test` runs the unit tests under coverage, then prints the coverage report. In
+  `tools/release`, it runs the integration tests too, because they need only git.
 - `poe test-integration` runs the integration tests on the Docker daemon that `DOCKER_HOST` names.
   That daemon must be rootless. For the rootless daemon of your own user:
 
@@ -52,8 +53,8 @@ every package, run the Markdown lint, check the manifest of each plugin image as
 gives, and build the release images as [Published images](docs/architecture.md#published-images)
 gives. Its `gate` job passes only when every other job passed or was skipped, so `gate` is the one
 required check that stands for the whole workflow. The `changes` workflow runs the fragment check on
-each pull request, as [Changes and releases](#changes-and-releases) gives. The integration tests run
-outside CI, because the core and plugin suites need a rootless daemon.
+each pull request, as [Changes and releases](#changes-and-releases) gives. The core and plugin
+integration tests run outside CI, because they need a rootless daemon.
 
 ### What a test leaves behind
 
@@ -152,13 +153,13 @@ uv run python -m release_tools assemble --repo-root "$(git rev-parse --show-topl
 
 The command reads every input from `origin/main` and writes the result over the working tree. It
 deletes only the fragments that the working tree holds, so the merge must come first: a fragment
-that the merge did not bring in would stay on `main` and go into the next release again. The command
-takes the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and
-the next patch otherwise. It writes the entry into `CHANGELOG.md`, and lists the bullets in the
-order in which the fragments merged. It works below 1.0 only, so going to 1.0 is the operator's
-step. Merging the release pull request publishes the release through
-`.github/workflows/release.yml`, which [Published images](docs/architecture.md#published-images)
-describes.
+that the merge did not bring in would stay on `main` and go into the next release again. Without the
+merge, the command refuses, names the ref to merge, and writes nothing. The command takes the
+version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and the next
+patch otherwise. It writes the entry into `CHANGELOG.md`, and lists the bullets in the order in
+which the fragments merged. It works below 1.0 only, so going to 1.0 is the operator's step. Merging
+the release pull request publishes the release through `.github/workflows/release.yml`, which
+[Published images](docs/architecture.md#published-images) describes.
 
 ## Pins
 
