@@ -12,9 +12,9 @@ On HCP Terraform's Free plan, an organization has no team but its owners and no 
 permissions, so every token it mints is broad. An owner's user token can queue and apply runs, read
 state and variables, and change workspaces, and HCP Terraform enforces nothing narrower. So the
 plugin's tool surface is the whole limit. It is read-only by construction: every request it sends is
-a GET, and no action reads state, state outputs, or variables. `plan_summary` reads a plan's JSON,
-which holds the plan's values, secrets among them, only to reduce it inside the cage to each
-changing resource's address and actions.
+a GET, and no action reads the state, state-output, or variable endpoints. `plan_summary` reads a
+plan's JSON, which holds the plan's values, the prior state, and the variables' values, secrets
+among them. It reduces that JSON inside the cage to each changing resource's address and actions.
 
 ## The actions
 
@@ -75,6 +75,8 @@ more, it holds the first 500 and `summary` gains `truncated: true`. Otherwise `s
 When the plan JSON cannot be read, `resources` is null, `resources_unavailable` holds the reason,
 and the counts still come back. The reasons are these:
 
+- `<value> is not an HCP Terraform ID` when the plan's answer holds no ID, or an ID of another form.
+  `<value>` is the answer's value as Python's `repr` gives it, such as `None`.
 - `the plan JSON is not ready: the plan has not finished`, when HCP Terraform answers the request
   for the plan's JSON with 204.
 - `GET <path> answered <status>, not a redirect` for any other 2xx answer to that request, and
@@ -123,6 +125,13 @@ the instance's `max_cages`, as [Top-level fields](../../docs/reference.md#top-le
 few waits at one time can take a large share of the cages. So keep `wait_seconds` modest, and call
 again to keep waiting.
 
+A grant's `timeout` overrides the action's timeout, as
+[A scope's grants](../../docs/reference.md#a-scopes-grants) gives. A grant that sets its own
+`timeout` for `run_wait` keeps it above the largest `wait_seconds` its callers pass plus the last
+poll's request timeout, which [What an action returns](#what-an-action-returns) gives, or leaves the
+`10m` default alone. A shorter `timeout` stops the cage in the middle of the wait, and the call then
+fails on the timeout instead of returning the last status.
+
 ### What an action returns
 
 Every result holds `exit_code`, `stdout`, and `stderr`, as each action's `output_schema` in
@@ -141,7 +150,9 @@ body.
 Other failures are an answer that is not a JSON object or holds no `data` list, a workspace that
 answers no organization and name, and an ID that is not an HCP Terraform ID. Every ID the plugin
 places in a URL path, from the input or from an answer, must match `^[a-z]+-[A-Za-z0-9]+$` first.
-Each request times out after 30 seconds.
+The plan's ID that `plan_summary` places in the path of the plan JSON request is the exception: an
+ID that does not match gives `resources: null`, as [`plan_summary`](#plan_summary) gives. Each
+request times out after 30 seconds.
 
 ## The workspace list
 
