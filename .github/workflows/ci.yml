@@ -31,7 +31,7 @@ jobs:
           {
             echo -n 'packages=['
             sep=''
-            for p in core/*/pyproject.toml plugins/*/pyproject.toml; do
+            for p in core/*/pyproject.toml plugins/*/pyproject.toml tools/*/pyproject.toml; do
               if [ -e "$p" ]; then
                 echo -n "$sep\"$(dirname "$p")\""
                 sep=','
