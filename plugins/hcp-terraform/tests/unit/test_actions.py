@@ -942,19 +942,28 @@ def test_plan_summary_returns_no_value_from_the_plan_json(fake: FakeApi) -> None
 
 
 class FakeClock:
-    """Stands in for the actions module's clock: time passes only in sleep."""
+    """Stands in for the actions module's clock: time passes in sleep, and per read."""
 
     def __init__(self) -> None:
-        """Start at zero seconds, with no sleeps."""
+        """Start at zero seconds, with no sleeps and no time passing per read."""
         self.now = 0.0
+        self.read_seconds = 0.0
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
-        """Return the seconds passed."""
-        return self.now
+        """Return the seconds passed, then pass read_seconds."""
+        seconds = self.now
+        self.now += self.read_seconds
+        return seconds
 
     def sleep(self, seconds: float) -> None:
-        """Record seconds, then pass them."""
+        """Record seconds, then pass them; refuse a negative wait as time.sleep does.
+
+        Raises:
+            ValueError: seconds is negative.
+        """
+        if seconds < 0:
+            raise ValueError(f"sleep length must be non-negative, got {seconds!r}")
         self.sleeps.append(seconds)
         self.now += seconds
 
@@ -1059,6 +1068,19 @@ def test_run_wait_that_runs_out_polls_once_at_the_deadline(
     )
     assert clock.sleeps == [15, 15, 10]
     assert fake.queues["/runs/run-1"] == [_run(status="applied")]
+
+
+def test_run_wait_sleeps_no_negative_time_when_the_deadline_passes_mid_check(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """A deadline passed between the check and the sleep ends the wait cleanly."""
+    clock.read_seconds = 0.6
+    _serve_run_polls(fake, "planning", "planning", "applied")
+
+    assert _call("run_wait", {"run_id": "run-1", "wait_seconds": 1}) == _waited(
+        "planning", [_seen("planning", "10:00:00")]
+    )
+    assert clock.sleeps == [pytest.approx(0.4)]
 
 
 def test_run_wait_waits_300_seconds_by_default(fake: FakeApi, clock: FakeClock) -> None:

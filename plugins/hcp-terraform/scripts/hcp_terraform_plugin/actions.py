@@ -341,8 +341,11 @@ def run_wait(
     status = _run_status(run_id, run)
     changes = [_status_seen(status)]
     failures = 0
-    while status not in FINAL_STATUSES and monotonic() < deadline:
-        sleep(min(POLL_SECONDS, deadline - monotonic()))
+    while status not in FINAL_STATUSES:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(POLL_SECONDS, remaining))
         try:
             polled = _poll_status(run_id)
         except ApiError as failure:
