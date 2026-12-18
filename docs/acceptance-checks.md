@@ -518,8 +518,9 @@ README.
     plugin's `pr_merge` merges a pull request from a `release/` branch at the head commit the caller
     names, under a grant whose `GITHUB_MERGE_HEAD_PREFIXES` is `release/`, and refuses a stale head
     commit and an uncovered branch under the same grant. It confirms that a token's GitHub App, as a
-    bypass actor in `pull_request` mode, merges through the REST endpoint with no approval, as the
-    github plugin's [Merges](../plugins/github/README.md#merges) gives.
+    bypass actor in `pull_request` mode, merges through the REST endpoint with no approval. The
+    github plugin's [Merges](../plugins/github/README.md#merges) gives the rest of what `pr_merge`
+    does.
 
     Take a repository, `<repo>` below, as `owner/name`, and a GitHub App installed on it with
     Contents and Pull requests "Read and write". Store a token of that App as `github-token`. Give

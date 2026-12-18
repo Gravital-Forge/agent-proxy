@@ -111,7 +111,8 @@ stdout as gh prints it, except for `pr_fetch`, `pr_checks`, and `job_log_url`, a
 and `pr_edit` with `attach`, where the script replaces each private path, as
 [Attachments](#attachments) gives. `tag_list` and `tag_create` return gh's result unchanged, and
 [Tags](#tags) gives what each prints. `run_rerun` returns a failed read's result or the re-run's
-result unchanged, and otherwise refuses, as [Re-runs](#re-runs) gives.
+result unchanged, and otherwise refuses, as [Re-runs](#re-runs) gives. `pr_merge` likewise returns a
+failed read's result or the merge's result unchanged, as [Merges](#merges) gives.
 
 `pr_create` and `pr_edit` add two members when the last non-empty line of gh's stdout is a pull
 request's URL, `https://github.com/<owner>/<name>/pull/<number>`: `pr_url`, that URL, and
@@ -342,8 +343,8 @@ calls fail it:
   gives, or is missing.
 - `run_rerun`'s `run_id` is missing, is not an integer, or is below 1, or its `failed_only` is not a
   boolean.
-- `pr_merge`'s `pr_number` is not an integer or is below 1, or its `head_sha` is missing or outside
-  the pattern that [Merges](#merges) gives.
+- `pr_merge`'s `pr_number` is missing, is not an integer, or is below 1, or its `head_sha` is
+  missing or outside the pattern that [Merges](#merges) gives.
 - `pr_edit` has none of `title`, `body`, `base`, and `attach`.
 - `pr_create` has an empty `base`, `head`, or `title`, or `pr_list` has an empty `head`.
 - `attach` is not in the form [The `attach` input](#the-attach-input) gives: it is empty or holds
@@ -634,10 +635,11 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
   prints `push`, run 13 fails with `HTTP 404: Not Found`, and run 14 prints an empty line. For
   `pr_merge`'s read, each pull request number stands for one case: an open pull request on
   `release/next`, one on `task/x`, a closed one, one from a fork, one from a deleted fork, one with
-  a head other than the tests', a read that fails with `HTTP 404: Not Found`, and a read that prints
-  `not json`. It answers an `--attach=` item whose file is named `upload-fails.png` with gh's result
-  for a partial upload failure. It answers any other argv with that argv and the value of
-  `GH_TOKEN`, so a re-run's result shows the path it posts to.
+  a head other than the tests', a read that fails with `HTTP 404: Not Found`, a read that prints
+  `not json`, and three that each fail more than one check, which show the order of the checks. It
+  answers an `--attach=` item whose file is named `upload-fails.png` with gh's result for a partial
+  upload failure. It answers any other argv with that argv and the value of `GH_TOKEN`, so a
+  re-run's result shows the path it posts to.
 - `tests/unit/` runs the module against the stub gh, first on the host's `PATH`, and against a local
   plain-HTTP server that stands in for GitHub's API. It also checks the manifest. It needs no Docker
   and no gh.
