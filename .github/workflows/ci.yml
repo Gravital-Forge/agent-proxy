@@ -126,8 +126,8 @@ jobs:
             echo "the instance image does not hold AGENT_PROXY_VERIFIER_IMAGE=$verifier" >&2
             exit 1
           fi
-  # The required-checks ruleset requires this job alone, so it needs every
-  # other job in this file.
+  # The required-checks ruleset requires this job and none of the others in
+  # this file, so it needs every other job in this file.
   gate:
     if: always()
     needs: [lint-md, discover, check, manifest-check, images]
