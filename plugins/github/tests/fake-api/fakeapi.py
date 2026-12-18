@@ -30,6 +30,15 @@ pull_request, run 22 answers event push, and run 23 answers with no event
 member. A POST to the rerun or rerun-failed-jobs path under each answers 201
 with an empty object.
 
+It serves pull requests 51 to 53 of repository o/n, each open and from o/n: a
+GET of pull request 51 answers head branch release/next, 52 answers task/x,
+and 53 answers release/race. A PUT to the merge path under each answers 200
+with the merge commit when the body's sha is the head that pull request's
+merge accepts, and 409 with the message GitHub gives for a head that moved
+otherwise. The merge of 51 and of 52 accepts the head its GET answers. The
+merge of 53 accepts another head than its GET answers, so it stands for a
+push that lands between a client's read and its merge.
+
 A POST to /user-attachments/assets uploads the file its name query parameter
 names: upload-fails.png answers 422, and any other name answers 201 with the
 asset URL https://github.com/user-attachments/assets/fake-<name>.
@@ -39,8 +48,9 @@ query under request, and the variables of a GraphQL request, or null for any
 other request, under variables. It prints one JSON line for each upload, with
 the file's name and the request's Host and Authorization headers, one with the
 upload's bytes as text under upload_bytes, one for each update, with the
-body it sets, and one for each ref creation, with the decoded body. It answers
-any other request with 404.
+body it sets, one for each ref creation, with the decoded body, and one for
+each merge, with the decoded body under merge. It answers any other request
+with 404.
 
 It holds the answer to a pull-request lookup whose GraphQL variable pr_number
 is 2: it prints {"lookup_held": true}, then waits for the file
@@ -100,6 +110,32 @@ RERUN_PATHS = {
     for run_id in RUN_EVENTS
     for endpoint in RERUN_ENDPOINTS
 }
+MERGEABLE_PULL_REQUESTS: dict[int, tuple[str, str]] = {
+    51: ("release/next", "a" * 40),
+    52: ("task/x", "e" * 40),
+    53: ("release/race", "b" * 40),
+}
+MOVED_HEADS = {53: "c" * 40}
+JSON_ANSWERS |= {
+    f"/repos/o/n/pulls/{number}": {
+        "number": number,
+        "state": "open",
+        "head": {"ref": head_ref, "sha": head_sha, "repo": {"full_name": "o/n"}},
+        "base": {"ref": "main", "repo": {"full_name": "o/n"}},
+    }
+    for number, (head_ref, head_sha) in MERGEABLE_PULL_REQUESTS.items()
+}
+MERGE_HEADS = {
+    f"/repos/o/n/pulls/{number}/merge": MOVED_HEADS.get(number, head_sha)
+    for number, (_, head_sha) in MERGEABLE_PULL_REQUESTS.items()
+}
+MERGE_COMMIT_SHA = "d" * 40
+MERGED = {
+    "merged": True,
+    "sha": MERGE_COMMIT_SHA,
+    "message": "Pull Request successfully merged",
+}
+HEAD_MODIFIED = {"message": "Head branch was modified. Review and try the merge again."}
 NOT_FOUND = {"message": "Not Found"}
 TAGS_PATH = "/repos/o/n/git/matching-refs/tags/"
 TAG_PAGES_PATH = TAGS_PATH + "v"
@@ -276,6 +312,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, NOT_FOUND)
 
+    def do_PUT(self) -> None:
+        """Answer a pull request's merge by the head it names; any other gets 404."""
+        body = self._read_body()
+        path = self.path.partition("?")[0]
+        log_event({"request": f"PUT {path}", "variables": None})
+        if path in MERGE_HEADS:
+            self._answer_merge(MERGE_HEADS[path], json.loads(body))
+        else:
+            self._send_json(404, NOT_FOUND)
+
     def _answer_tag_page(self, query: dict[str, list[str]]) -> None:
         if "2" in query.get("page", []):
             self._send_json(200, tag_refs(TAG_SECOND_PAGE))
@@ -292,6 +338,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(422, REF_EXISTS)
         else:
             self._send_json(201, ref_answer(body["ref"], body["sha"]))
+
+    def _answer_merge(self, head_sha: str, body: dict[str, str]) -> None:
+        log_event({"merge": body})
+        if body.get("sha") == head_sha:
+            self._send_json(200, MERGED)
+        else:
+            self._send_json(409, HEAD_MODIFIED)
 
     def _read_body(self) -> bytes:
         """Return the request body, whether it is sized or chunked."""

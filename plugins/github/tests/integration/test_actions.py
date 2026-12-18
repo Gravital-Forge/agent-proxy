@@ -244,6 +244,95 @@ def test_run_rerun_is_refused_without_an_event_list(
     assert not stub_log.exists()
 
 
+MERGE_GRANTED = {
+    **LISTED,
+    "GITHUB_MERGE_HEAD_PREFIXES": "release/",
+    "GITHUB_MERGE_METHOD": "squash",
+}
+REVIEWED_SHA = "0123456789abcdef0123456789abcdef01234567"
+PR_HEAD_JQ = (
+    "{state, head_ref: .head.ref, head_sha: .head.sha, "
+    "head_repo: .head.repo.full_name, base_repo: .base.repo.full_name}"
+)
+
+
+def logged_read_of_pull_request(number: int) -> str:
+    """Return the stub's log line for pr_merge's read of pull request number."""
+    argv = ["api", "--jq", PR_HEAD_JQ, f"repos/o/n/pulls/{number}"]
+    return json.dumps(argv, separators=(",", ":"))
+
+
+def test_pr_merge_puts_the_merge_of_a_release_branch_at_head_sha(
+    run_action: RunAction,
+) -> None:
+    """The pr_merge action on 31, open on release/next, sends the merge.
+
+    The stub echoes the PUT's argv.
+    """
+    arguments = {"repo": "o/n", "pr_number": 31, "head_sha": REVIEWED_SHA}
+
+    outcome = run_action("pr_merge", arguments, env=MERGE_GRANTED)
+
+    assert outcome.content == echoed(
+        "api",
+        "-X",
+        "PUT",
+        "repos/o/n/pulls/31/merge",
+        "-f",
+        f"sha={REVIEWED_SHA}",
+        "-f",
+        "merge_method=squash",
+    )
+
+
+def test_pr_merge_refuses_a_head_branch_no_prefix_covers_after_the_read_alone(
+    run_action: RunAction, stub_log: Path
+) -> None:
+    """The pr_merge action on 32, open on task/x, is refused after the read alone."""
+    outcome = run_action(
+        "pr_merge",
+        {"repo": "o/n", "pr_number": 32, "head_sha": REVIEWED_SHA},
+        roots=[Root(path=str(stub_log.parent), mode="rw")],
+        env={**MERGE_GRANTED, "GH_STUB_LOG": str(stub_log)},
+    )
+
+    assert outcome.content == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            "github plugin refused: pull request 32 has the head branch 'task/x', "
+            "which GITHUB_MERGE_HEAD_PREFIXES does not cover\n"
+        ),
+    }
+    assert stub_log.read_text().splitlines() == [logged_read_of_pull_request(32)]
+
+
+def test_pr_merge_is_refused_without_a_prefix_list(
+    run_action: RunAction, stub_log: Path
+) -> None:
+    """The pr_merge action without GITHUB_MERGE_HEAD_PREFIXES refuses before gh runs."""
+    outcome = run_action(
+        "pr_merge",
+        {"repo": "o/n", "pr_number": 31, "head_sha": REVIEWED_SHA},
+        roots=[Root(path=str(stub_log.parent), mode="rw")],
+        env={
+            **LISTED,
+            "GITHUB_MERGE_METHOD": "squash",
+            "GH_STUB_LOG": str(stub_log),
+        },
+    )
+
+    assert outcome.content == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            "github plugin refused: GITHUB_MERGE_HEAD_PREFIXES is not set or names "
+            "no prefix; the grant's env sets it\n"
+        ),
+    }
+    assert not stub_log.exists()
+
+
 def test_pr_checks_appends_each_failed_jobs_log_url(
     run_action: RunAction, fake_api_network: str, fake_api_ca: Path
 ) -> None:
