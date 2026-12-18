@@ -53,7 +53,7 @@ gives, and build the release images as [Published images](docs/architecture.md#p
 gives. Its `gate` job passes only when every other job passed or was skipped, so `gate` is the one
 required check that stands for the whole workflow. The `changes` workflow runs the fragment check on
 each pull request, as [Changes and releases](#changes-and-releases) gives. The integration tests run
-outside CI, because they need a rootless daemon.
+outside CI, because the core and plugin suites need a rootless daemon.
 
 ### What a test leaves behind
 
@@ -146,14 +146,17 @@ A release pull request, from the branch `release/next`, writes the entry. To reb
 fragments on `main`, run this from `tools/release` in a checkout of `release/next`:
 
 ```sh
+git merge origin/main
 uv run python -m release_tools assemble --repo-root "$(git rev-parse --show-toplevel)" --from-ref origin/main
 ```
 
-It reads every input from `origin/main` and writes the result over the working tree. The command
+The command reads every input from `origin/main` and writes the result over the working tree. It
+deletes only the fragments that the working tree holds, so the merge must come first: a fragment
+that the merge did not bring in would stay on `main` and go into the next release again. The command
 takes the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and
-the next patch otherwise. It writes the entry into `CHANGELOG.md`, lists the bullets in the order in
-which the fragments merged, and deletes the fragments it used. It works below 1.0 only, so going to
-1.0 is the operator's step. Merging the release pull request publishes the release through
+the next patch otherwise. It writes the entry into `CHANGELOG.md`, and lists the bullets in the
+order in which the fragments merged. It works below 1.0 only, so going to 1.0 is the operator's
+step. Merging the release pull request publishes the release through
 `.github/workflows/release.yml`, which [Published images](docs/architecture.md#published-images)
 describes.
 

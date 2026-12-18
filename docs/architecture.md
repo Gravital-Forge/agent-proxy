@@ -741,12 +741,13 @@ exists for that version is the done state, so the run does nothing. A `vX.Y.Z` t
 fails the run, because something other than this workflow made the tag. Otherwise the job checks out
 the target, logs in to GHCR with the job's token, and runs `build-images.sh` with the version, the
 registry `ghcr.io/gravital-forge`, and the repository's URL. The build comes before the release, so
-a failed build publishes nothing and a re-run starts clean. The job then creates the release at the
-target. Its notes are the entry that `python -m release_tools notes` prints from `CHANGELOG.md`,
-with each relative link rewritten to the file at the release's tag, followed by an `## Images`
-heading and each image's reference, one bullet each. The workflow holds `contents: read`; the job
-holds `contents: write`, to create the release, and `packages: write`, to push. Event data reaches
-each script through the step's environment, never through the script's text.
+a failed build creates no tag and no release, and a re-run starts clean. The job then creates the
+release at the target. Its notes are the entry that `python -m release_tools notes` prints from
+`CHANGELOG.md`, with each relative link rewritten to the file at the release's tag, followed by an
+`## Images` heading and each image's reference, one bullet each. The workflow holds
+`contents: read`; the job holds `contents: write`, to create the release, and `packages: write`, to
+push. Event data reaches each script through the step's environment, never through the script's
+text.
 
 [Changes and releases](../CONTRIBUTING.md#changes-and-releases) in the contributing guide gives how
 a release pull request writes the `CHANGELOG.md` entry from the fragments.
