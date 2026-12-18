@@ -138,15 +138,22 @@ requests, and the update ships with the next release.
 The `fragments` job of the `changes` workflow enforces these rules. It runs
 `python -m release_tools check-pr` from `tools/release`, which judges the pull request and prints
 one line that names the rule that passed, or one line for each error. Every entry of `changes/` must
-be a fragment with a body. `CHANGELOG.md` changes only on a `release/` branch, and a `release/`
-branch skips the shipped-path rule.
+be a fragment with a body. `CHANGELOG.md` changes only on a `release/` branch of this repository,
+and such a branch skips the shipped-path rule. A pull request from a fork never counts as a
+`release/` branch.
 
 A release pull request, from the branch `release/next`, writes the entry. To rebuild it from the
-fragments on `main`, run `python -m release_tools assemble` from `tools/release`. The command takes
-the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and the next
-patch otherwise. It writes the entry into `CHANGELOG.md`, lists the bullets in the order in which
-the fragments merged, and deletes the fragments it used. It works below 1.0 only, so going to 1.0 is
-the operator's step. Merging the release pull request publishes the release through
+fragments on `main`, run this from `tools/release` in a checkout of `release/next`:
+
+```sh
+uv run python -m release_tools assemble --repo-root "$(git rev-parse --show-toplevel)" --from-ref origin/main
+```
+
+It reads every input from `origin/main` and writes the result over the working tree. The command
+takes the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and
+the next patch otherwise. It writes the entry into `CHANGELOG.md`, lists the bullets in the order in
+which the fragments merged, and deletes the fragments it used. It works below 1.0 only, so going to
+1.0 is the operator's step. Merging the release pull request publishes the release through
 `.github/workflows/release.yml`, which [Published images](docs/architecture.md#published-images)
 describes.
 

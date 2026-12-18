@@ -154,3 +154,38 @@ def test_text_that_is_no_inline_link_is_kept() -> None:
     markdown = "- A [note] (docs/a.md) and `f(x)` and [ref][1]."
 
     assert rewrite_links(markdown, Version(0, 8, 0), URL) == markdown
+
+
+@pytest.mark.parametrize(
+    ("markdown", "rewritten"),
+    [
+        ("- Write `[a](docs/a.md)`.", "- Write `[a](docs/a.md)`."),
+        ("- Write ``x`](docs/a.md)``.", "- Write ``x`](docs/a.md)``."),
+        (
+            "- Write `[a](docs/a.md)`, as [b](docs/b.md) does.",
+            f"- Write `[a](docs/a.md)`, as [b]({BLOB}/docs/b.md) does.",
+        ),
+        (
+            "- An unclosed `` ` and [b](docs/b.md).",
+            f"- An unclosed `` ` and [b]({BLOB}/docs/b.md).",
+        ),
+    ],
+)
+def test_a_link_inside_a_code_span_is_kept(markdown: str, rewritten: str) -> None:
+    """A code span is literal text, so a link form inside it is no link."""
+    assert rewrite_links(markdown, Version(0, 8, 0), URL) == rewritten
+
+
+@pytest.mark.parametrize(
+    ("markdown", "rewritten"),
+    [
+        ("[a](<docs/a b.md>)", f"[a](<{BLOB}/docs/a b.md>)"),
+        ("[a](<docs/a.md#part>)", f"[a](<{BLOB}/docs/a.md#part>)"),
+        ("[a](<https://example.com/a b>)", "[a](<https://example.com/a b>)"),
+    ],
+)
+def test_an_angle_bracket_target_is_rewritten_inside_its_brackets(
+    markdown: str, rewritten: str
+) -> None:
+    """The whole target between < and > moves to the tag, brackets kept."""
+    assert rewrite_links(markdown, Version(0, 8, 0), URL) == rewritten

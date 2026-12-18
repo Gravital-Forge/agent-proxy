@@ -17,4 +17,4 @@ front-matter-title-pattern = "^(name|title):"
 style = "aligned"
 
 [per-file-ignores]
-"changes/*.md" = ["MD041"]
+"changes/*.md" = ["MD041", "MD057"]
