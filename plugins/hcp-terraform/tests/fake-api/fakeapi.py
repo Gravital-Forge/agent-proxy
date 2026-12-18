@@ -6,7 +6,9 @@ names.
 
 It serves organization o with two workspaces, listed and other, a run in each,
 the listed run's plan, apply, and ingress attributes, and the plan log and the
-apply log.
+apply log. The listed plan's json-output answers 307 to its plan JSON on the
+archivist, a document whose values hold PLAN_SECRET and whose resource_changes
+hold a create, a replace, and a no-op.
 
 It prints one JSON line for each GET, HEAD, POST, PUT, PATCH, or DELETE, with
 the method, the Host header, the path with its query, and the Authorization
@@ -80,6 +82,42 @@ RUN_OTHER = {
 }
 PLAN_LOG_URL = "https://archivist.terraform.io/v1/object/plan-listed-log"
 APPLY_LOG_URL = "https://archivist.terraform.io/v1/object/apply-listed-log"
+PLAN_JSON_OUTPUT_PATH = "/api/v2/plans/plan-listed/json-output"
+PLAN_JSON_PATH = "/v1/object/plan-listed-json"
+PLAN_JSON_URL = f"https://archivist.terraform.io{PLAN_JSON_PATH}"
+PLAN_SECRET = "plan-secret-value"
+SECRET_VALUES = {"triggers": {"token": PLAN_SECRET}}
+PLAN_JSON = {
+    "format_version": "1.2",
+    "variables": {"token": {"value": PLAN_SECRET}},
+    "prior_state": {"values": {"outputs": {"token": {"value": PLAN_SECRET}}}},
+    "resource_changes": [
+        {
+            "address": "null_resource.created",
+            "change": {
+                "actions": ["create"],
+                "before": SECRET_VALUES,
+                "after": SECRET_VALUES,
+            },
+        },
+        {
+            "address": "null_resource.replaced",
+            "change": {
+                "actions": ["delete", "create"],
+                "before": SECRET_VALUES,
+                "after": SECRET_VALUES,
+            },
+        },
+        {
+            "address": "null_resource.unchanged",
+            "change": {
+                "actions": ["no-op"],
+                "before": SECRET_VALUES,
+                "after": SECRET_VALUES,
+            },
+        },
+    ],
+}
 JSON_ANSWERS: dict[str, object] = {
     "/api/v2/organizations/o/workspaces/listed": {"data": WORKSPACE_LISTED},
     "/api/v2/organizations/o/workspaces/other": {"data": WORKSPACE_OTHER},
@@ -98,6 +136,7 @@ JSON_ANSWERS: dict[str, object] = {
                 "resource-additions": 1,
                 "resource-changes": 2,
                 "resource-destructions": 0,
+                "has-changes": True,
                 "log-read-url": PLAN_LOG_URL,
             },
         }
@@ -163,10 +202,14 @@ class Handler(BaseHTTPRequestHandler):
         if host == API_HOST and url.path == WORKSPACES_PATH:
             page = parse_qs(url.query).get(PAGE_PARAMETER, ["1"])[0]
             self._send_workspaces(page)
+        elif host == API_HOST and url.path == PLAN_JSON_OUTPUT_PATH:
+            self._send_redirect(PLAN_JSON_URL)
         elif host == API_HOST and url.path in JSON_ANSWERS:
             self._send_json(200, JSON_ANSWERS[url.path])
         elif host == ARCHIVIST_HOST and url.path in LOGS:
             self._send(200, "text/plain", LOGS[url.path].encode())
+        elif host == ARCHIVIST_HOST and url.path == PLAN_JSON_PATH:
+            self._send(200, "application/json", json.dumps(PLAN_JSON).encode())
         else:
             self._send_json(404, NOT_FOUND)
 
@@ -209,6 +252,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(405)
         self.send_header("Content-Length", "0")
         self.send_header("Connection", "close")
+        self.end_headers()
+
+    def _send_redirect(self, location: str) -> None:
+        self.send_response(307)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def _send_workspaces(self, page: str) -> None:

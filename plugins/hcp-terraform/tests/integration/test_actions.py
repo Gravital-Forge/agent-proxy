@@ -1,8 +1,11 @@
+import json
+
 import pytest
 from harness import TFE_TOKEN, FakeApiLog, RunAction
 
 API_HOST = "app.terraform.io"
-LOG_HOST = "archivist.terraform.io"
+ARCHIVIST_HOST = "archivist.terraform.io"
+PLAN_SECRET = "plan-secret-value"
 LISTED = {"HCP_TERRAFORM_WORKSPACES": "o/listed"}
 LISTED_RUN = {"run_id": "run-listed"}
 OTHER_RUN = {"run_id": "run-other"}
@@ -17,11 +20,15 @@ SUCCESSFUL_CALLS = [
     ("run_view", LISTED_RUN),
     ("plan_log", LISTED_RUN),
     ("apply_log", LISTED_RUN),
+    ("plan_summary", LISTED_RUN),
+    ("run_wait", {**LISTED_RUN, "wait_seconds": 1}),
 ]
 REFUSED_CALLS = [
     ("run_list", {"organization": "o", "workspace": "other"}),
     ("run_view", OTHER_RUN),
     ("plan_log", OTHER_RUN),
+    ("plan_summary", OTHER_RUN),
+    ("run_wait", OTHER_RUN),
 ]
 
 
@@ -133,12 +140,89 @@ def test_apply_log_returns_the_log_without_its_framing(run_action: RunAction) ->
     )
 
 
+def test_plan_summary_returns_the_counts_and_the_changing_resources(
+    run_action: RunAction,
+) -> None:
+    """The plan_summary action on the listed run reduces the plan JSON in plan order."""
+    outcome = run_action("plan_summary", LISTED_RUN, env=LISTED)
+
+    assert outcome.content == succeeded(
+        summary={
+            "run_id": "run-listed",
+            "run_status": "applied",
+            "plan_status": "finished",
+            "resource_additions": 1,
+            "resource_changes": 2,
+            "resource_destructions": 0,
+            "has_changes": True,
+            "resources": [
+                {"address": "null_resource.created", "actions": ["create"]},
+                {
+                    "address": "null_resource.replaced",
+                    "actions": ["delete", "create"],
+                },
+            ],
+            "resources_unavailable": None,
+        }
+    )
+
+
+def test_run_wait_returns_on_the_first_poll_of_a_final_run(
+    run_action: RunAction,
+) -> None:
+    """The run_wait action on the applied listed run ends at once, succeeded."""
+    outcome = run_action("run_wait", {**LISTED_RUN, "wait_seconds": 1}, env=LISTED)
+
+    run = outcome.content["run"]
+    assert outcome.content == succeeded(run=run)
+    assert {key: run[key] for key in ("id", "status", "final", "succeeded")} == {
+        "id": "run-listed",
+        "status": "applied",
+        "final": True,
+        "succeeded": True,
+    }
+    assert [change["status"] for change in run["changes"]] == ["applied"]
+
+
+def test_the_plan_json_is_downloaded_with_no_token(
+    run_action: RunAction, fake_api_log: FakeApiLog
+) -> None:
+    """The json-output request carries the token; the download it points to, none."""
+    run_action("plan_summary", LISTED_RUN, env=LISTED)
+
+    requests = fake_api_log()
+    assert {
+        "method": "GET",
+        "host": API_HOST,
+        "path": "/api/v2/plans/plan-listed/json-output",
+        "authorization": f"Bearer {TFE_TOKEN}",
+    } in requests
+    assert {
+        "method": "GET",
+        "host": ARCHIVIST_HOST,
+        "path": "/v1/object/plan-listed-json",
+        "authorization": None,
+    } in requests
+
+
+def test_no_plan_value_reaches_a_result(run_action: RunAction) -> None:
+    """No successful call's result holds the plan JSON's marker value."""
+    results = {
+        name: json.dumps(run_action(name, arguments, env=LISTED).content)
+        for name, arguments in SUCCESSFUL_CALLS
+    }
+
+    assert {name for name, result in results.items() if PLAN_SECRET in result} == set()
+
+
 @pytest.mark.parametrize(
     ("name", "arguments", "paths_read"),
     [
         ("run_list", {"organization": "o", "workspace": "other"}, []),
         ("run_view", OTHER_RUN, OTHER_RUN_READS),
         ("plan_log", OTHER_RUN, OTHER_RUN_READS),
+        ("plan_summary", OTHER_RUN, OTHER_RUN_READS),
+        ("run_wait", OTHER_RUN, OTHER_RUN_READS),
     ],
 )
 def test_the_other_workspace_is_refused_before_any_further_read(
@@ -156,14 +240,14 @@ def test_the_other_workspace_is_refused_before_any_further_read(
 
 
 def test_every_request_is_a_get(every_call_logged: list[dict[str, object]]) -> None:
-    """Every request the five actions send, to either host, is a GET."""
+    """Every request the actions send, to either host, is a GET."""
     assert {request["method"] for request in every_call_logged} == {"GET"}
 
 
 def test_the_token_goes_only_to_the_api_host(
     every_call_logged: list[dict[str, object]],
 ) -> None:
-    """Every API request carries the token, and no log request carries any."""
+    """Every API request carries the token, and no archivist request carries any."""
     authorization_by_host = {
         host: {
             request["authorization"]
@@ -175,5 +259,5 @@ def test_the_token_goes_only_to_the_api_host(
 
     assert authorization_by_host == {
         API_HOST: {f"Bearer {TFE_TOKEN}"},
-        LOG_HOST: {None},
+        ARCHIVIST_HOST: {None},
     }
