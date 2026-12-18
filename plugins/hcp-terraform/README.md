@@ -13,8 +13,9 @@ permissions, so every token it mints is broad. An owner's user token can queue a
 state and variables, and change workspaces, and HCP Terraform enforces nothing narrower. So the
 plugin's tool surface is the whole limit. It is read-only by construction: every request it sends is
 a GET, and no action reads the state, state-output, or variable endpoints. `plan_summary` reads a
-plan's JSON, which holds the plan's values, the prior state, and the variables' values, secrets
-among them. It reduces that JSON inside the cage to each changing resource's address and actions.
+plan's JSON. HCP Terraform redacts some of it, but no document says what, so the plugin treats it as
+holding the plan's values, the prior state, and the variables' values, secrets among them. It
+reduces that JSON inside the cage to each changing resource's address and actions.
 
 ## The actions
 
@@ -217,7 +218,7 @@ calls fail it: a `run_id`, `organization`, or `workspace` in another form, a `li
   refuses any other, and then fetches it with no `Authorization` header. The download may follow a
   redirect.
 - The `Location` is a signed URL that HCP Terraform issues for a short time. It is a credential to a
-  document that holds the plan's values, secrets among them. So no result or reason quotes the URL,
+  document that can hold the plan's values, secrets among them. So no result or reason quotes the URL,
   its path, or the download's body.
 - A log comes from the plan's or the apply's `log-read-url`, a signed URL on
   `archivist.terraform.io`. The log request carries no `Authorization` header, and may follow a
