@@ -291,8 +291,8 @@ refuses the merge, and gh's error comes back as the result.
 
 The script refuses a call before the merge, as [Refusals](#refusals) gives, with one of these
 reasons, in the order of its checks. `<entry>` is an entry of the list, `<value>` is the method as
-set, after it is stripped, `<n>` is `pr_number`, `<branch>` is the pull request's head branch, and
-`<sha>` is the head commit the read printed:
+set, after it is stripped, `<n>` is `pr_number`, `<state>` is the state the read printed, `<branch>`
+is the pull request's head branch, and `<sha>` is the head commit the read printed:
 
 - `GITHUB_MERGE_HEAD_PREFIXES is not set or names no prefix; the grant's env sets it`
 - `GITHUB_MERGE_HEAD_PREFIXES entry '<entry>' is not a branch prefix`
