@@ -33,6 +33,7 @@ MANIFEST_ACTIONS = {
     "tag_list",
     "tag_create",
     "run_rerun",
+    "pr_merge",
 }
 GH_TOKEN = (EnvMount(env="GH_TOKEN"),)
 MINUTE = timedelta(seconds=60)
@@ -99,6 +100,7 @@ SCRIPT_TIMEOUTS = {
     "tag_list": MINUTE,
     "tag_create": MINUTE,
     "run_rerun": MINUTE,
+    "pr_merge": MINUTE,
 }
 SCRIPT_OUTPUT_SCHEMA = {
     "type": "object",
@@ -205,6 +207,14 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
             "failed_only": FLAG_PROPERTY,
         },
         {"repo", "run_id"},
+    ),
+    "pr_merge": (
+        {
+            "repo": REPO_PROPERTY,
+            "pr_number": NUMBER_PROPERTY,
+            "head_sha": SHA_PROPERTY,
+        },
+        {"repo", "pr_number", "head_sha"},
     ),
     "run_view": (
         {
@@ -466,6 +476,25 @@ def test_pr_view_accepts_a_number_or_a_branch_as_pr(
         *[("run_rerun", {"run_id": run_id}) for run_id in (0, -1, 1.5, "11", None)],
         ("run_rerun", {"run_id": 11, "failed_only": "true"}),
         ("run_rerun", {"run_id": 11, "force": True}),
+        ("pr_merge", {"pr_number": 31}),
+        ("pr_merge", {"head_sha": SHA}),
+        *[
+            ("pr_merge", {"pr_number": pr_number, "head_sha": SHA})
+            for pr_number in (0, -1, 1.5, "31", None)
+        ],
+        *[
+            ("pr_merge", {"pr_number": 31, "head_sha": sha})
+            for sha in (
+                SHA[:39],
+                SHA + "0",
+                SHA.upper(),
+                SHA[:39] + "A",
+                "g" * 40,
+                SHA + "\n",
+                "",
+            )
+        ],
+        ("pr_merge", {"pr_number": 31, "head_sha": SHA, "merge_method": "merge"}),
     ],
 )
 def test_action_refuses_an_input_outside_its_schema(
@@ -475,7 +504,8 @@ def test_action_refuses_an_input_outside_its_schema(
 
     A tag action also refuses a prefix, a tag, or a sha outside its pattern. The
     run_rerun action refuses a run_id below 1 or not an integer, and a failed_only
-    that is not a boolean.
+    that is not a boolean. The pr_merge action refuses a missing member, a
+    pr_number below 1 or not an integer, and a head_sha outside its pattern.
     """
     with pytest.raises(InputError):
         validate_input(manifest.actions[name], {"repo": "o/n", **arguments})
@@ -497,6 +527,8 @@ def test_action_refuses_an_input_outside_its_schema(
         ("run_rerun", {"run_id": 11}),
         ("run_rerun", {"run_id": 11, "failed_only": False}),
         ("run_rerun", {"run_id": 11, "failed_only": True}),
+        ("pr_merge", {"pr_number": 31, "head_sha": SHA}),
+        ("pr_merge", {"pr_number": 31.0, "head_sha": "f" * 40}),
     ],
 )
 def test_action_accepts_an_input_inside_its_schema(

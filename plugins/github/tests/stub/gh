@@ -13,7 +13,52 @@ CHECKS_7 = (
 )
 UPLOAD_FAILS_NAME = "upload-fails.png"
 OPENED_URL = "https://github.com/o/n/pull/5"
+PR_HEAD_JQ = (
+    "{state, head_ref: .head.ref, head_sha: .head.sha, "
+    "head_repo: .head.repo.full_name, base_repo: .base.repo.full_name}"
+)
+REVIEWED_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _pull_request_read(
+    number: int,
+    state: str = "open",
+    head_ref: str = "release/next",
+    head_sha: str = REVIEWED_SHA,
+    head_repo: str | None = "o/n",
+) -> tuple[tuple[str, ...], tuple[int, str, str]]:
+    """Return the argv of pr_merge's read of pull request number, and its answer."""
+    fields = {
+        "state": state,
+        "head_ref": head_ref,
+        "head_sha": head_sha,
+        "head_repo": head_repo,
+        "base_repo": "o/n",
+    }
+    argv = ("api", "--jq", PR_HEAD_JQ, f"repos/o/n/pulls/{number}")
+    return argv, (0, json.dumps(fields) + "\n", "")
+
+
 ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
+    **dict(
+        [
+            _pull_request_read(31),
+            _pull_request_read(32, head_ref="task/x"),
+            _pull_request_read(33, state="closed"),
+            _pull_request_read(34, head_repo="f/n"),
+            _pull_request_read(35, head_repo=None),
+            _pull_request_read(36, head_sha="f" * 40),
+            _pull_request_read(
+                39,
+                state="closed",
+                head_ref="task/x",
+                head_sha="f" * 40,
+                head_repo="f/n",
+            ),
+        ]
+    ),
+    ("api", "--jq", PR_HEAD_JQ, "repos/o/n/pulls/37"): (1, "", "HTTP 404: Not Found\n"),
+    ("api", "--jq", PR_HEAD_JQ, "repos/o/n/pulls/38"): (0, "not json\n", ""),
     ("pr", "checks", "7", "--repo", "o/n"): (1, CHECKS_7, ""),
     ("pr", "checks", "8", "--repo", "o/n"): (1, "", "no checks reported\n"),
     ("api", "repos/o/n/pulls/5/comments"): (0, '[{"id":1}]', ""),

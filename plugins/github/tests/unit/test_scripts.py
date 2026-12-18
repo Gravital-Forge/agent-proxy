@@ -25,6 +25,10 @@ JOB_LOGS_PATH = "/repos/o/n/actions/jobs/{job_id}/logs"
 LOG_URL = "https://results-receiver.invalid/job/{job_id}?sig=s"
 NOT_FOUND = b'{"message":"Not Found"}'
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+PR_HEAD_JQ = (
+    "{state, head_ref: .head.ref, head_sha: .head.sha, "
+    "head_repo: .head.repo.full_name, base_repo: .base.repo.full_name}"
+)
 UNLISTED_REFUSAL = {
     "exit_code": 2,
     "stdout": "",
@@ -49,6 +53,7 @@ SCRIPT_INPUTS: dict[str, dict[str, object]] = {
     "tag_list": {"repo": "o/n", "prefix": "v"},
     "tag_create": {"repo": "o/n", "tag": "v0.6.1", "sha": SHA},
     "run_rerun": {"repo": "o/n", "run_id": 11},
+    "pr_merge": {"repo": "o/n", "pr_number": 31, "head_sha": SHA},
 }
 GH_SCRIPT_ACTIONS = sorted(set(SCRIPT_INPUTS) - {"job_log_url"})
 
@@ -72,7 +77,9 @@ class FakeApi:
 def gh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Put the stub gh first on PATH, list o/n, and return the file gh logs to.
 
-    The grant's GITHUB_RERUN_EVENTS lists pull_request.
+    The grant's GITHUB_RERUN_EVENTS lists pull_request, its
+    GITHUB_MERGE_HEAD_PREFIXES lists release/, and its GITHUB_MERGE_METHOD is
+    squash.
     """
     log = tmp_path / "gh.log"
     monkeypatch.setenv("PATH", f"{STUB_DIR}{os.pathsep}{os.environ['PATH']}")
@@ -80,6 +87,8 @@ def gh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GH_TOKEN", TOKEN)
     monkeypatch.setenv("GITHUB_REPOS", "o/n")
     monkeypatch.setenv("GITHUB_RERUN_EVENTS", "pull_request")
+    monkeypatch.setenv("GITHUB_MERGE_HEAD_PREFIXES", "release/")
+    monkeypatch.setenv("GITHUB_MERGE_METHOD", "squash")
     return log
 
 
@@ -220,6 +229,7 @@ def test_actions_holds_each_script_action() -> None:
         "tag_list",
         "tag_create",
         "run_rerun",
+        "pr_merge",
     }
 
 
@@ -1085,6 +1095,277 @@ def test_run_rerun_refuses_every_call_under_a_missing_or_malformed_setting(
 
     assert stderr.startswith(f"github plugin refused: {reason}")
     assert not gh_log.exists()
+
+
+def _read_of_pull_request(number: int) -> list[str]:
+    """Return the argv of the read of pull request number on o/n that pr_merge makes."""
+    return ["api", "--jq", PR_HEAD_JQ, f"repos/o/n/pulls/{number}"]
+
+
+def _merge_of(number: int, method: str = "squash") -> list[str]:
+    """Return the argv of pr_merge's merge of pull request number on o/n at SHA."""
+    return [
+        "api",
+        "-X",
+        "PUT",
+        f"repos/o/n/pulls/{number}/merge",
+        "-f",
+        f"sha={SHA}",
+        "-f",
+        f"merge_method={method}",
+    ]
+
+
+def _merge(number: int, head_sha: str = SHA) -> scripts.ScriptResult:
+    """Run run_script for pr_merge of pull request number at head_sha."""
+    stdin = json.dumps({"repo": "o/n", "pr_number": number, "head_sha": head_sha})
+    return scripts.run_script("pr_merge", stdin.encode())
+
+
+def _refusal(reason: str) -> scripts.ScriptResult:
+    """Return the result of a call the plugin refuses for reason."""
+    return {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": f"github plugin refused: {reason}\n",
+    }
+
+
+def test_pr_merge_reads_the_pull_request_then_merges_it_at_head_sha(
+    gh_log: Path,
+) -> None:
+    """The read comes first, then the merge at head_sha by the grant's method.
+
+    gh's result for the merge is the result.
+    """
+    result = scripts.pr_merge({"repo": "o/n", "pr_number": 31, "head_sha": SHA})
+
+    assert result == _echo(*_merge_of(31))
+    assert _calls(gh_log) == [_read_of_pull_request(31), _merge_of(31)]
+
+
+def test_pr_merge_takes_the_pr_number_as_decimal_digits(gh_log: Path) -> None:
+    """A pr_number of 31.0, which JSON Schema counts an integer, reads and merges 31."""
+    result = scripts.pr_merge({"repo": "o/n", "pr_number": 31.0, "head_sha": SHA})
+
+    assert result["exit_code"] == 0
+    assert _calls(gh_log) == [_read_of_pull_request(31), _merge_of(31)]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "task/, release/",
+        " hotfix/ ,release/,",
+        "task/,,release/",
+        "rel",
+        "release/next",
+    ],
+)
+def test_pr_merge_matches_the_head_branch_against_every_listed_prefix(
+    monkeypatch: pytest.MonkeyPatch, gh_log: Path, setting: str
+) -> None:
+    """A head branch that starts with any listed entry merges.
+
+    The setting is split on commas, each entry stripped, and empty ones dropped.
+    """
+    monkeypatch.setenv("GITHUB_MERGE_HEAD_PREFIXES", setting)
+
+    result = _merge(31)
+
+    assert result == _echo(*_merge_of(31))
+    assert len(_calls(gh_log)) == 2
+
+
+@pytest.mark.parametrize(
+    ("setting", "method"),
+    [(" squash ", "squash"), ("merge\n", "merge"), ("\trebase", "rebase")],
+)
+def test_pr_merge_sends_the_grants_method_stripped(
+    monkeypatch: pytest.MonkeyPatch, gh_log: Path, setting: str, method: str
+) -> None:
+    """GITHUB_MERGE_METHOD is stripped, and the merge sends it as merge_method."""
+    monkeypatch.setenv("GITHUB_MERGE_METHOD", setting)
+
+    result = _merge(31)
+
+    assert result == _echo(*_merge_of(31, method))
+    assert _calls(gh_log)[1] == _merge_of(31, method)
+
+
+@pytest.mark.parametrize(
+    ("number", "head_sha", "reason"),
+    [
+        (
+            32,
+            SHA,
+            "pull request 32 has the head branch 'task/x', "
+            "which GITHUB_MERGE_HEAD_PREFIXES does not cover",
+        ),
+        (33, SHA, "pull request 33 is closed, not open"),
+        (34, SHA, "pull request 34 comes from another repository"),
+        (35, SHA, "pull request 35 comes from another repository"),
+        (36, SHA, f"pull request 36 has the head {'f' * 40}, not head_sha"),
+        (31, "a" * 40, f"pull request 31 has the head {SHA}, not head_sha"),
+        (38, SHA, "pull request 38 printed no head to check"),
+        (39, SHA, "pull request 39 is closed, not open"),
+    ],
+    ids=[
+        "unlisted-branch",
+        "closed",
+        "fork",
+        "deleted-fork",
+        "other-head",
+        "head-sha-not-read",
+        "not-json",
+        "state-checked-first",
+    ],
+)
+def test_pr_merge_refuses_a_pull_request_after_the_read_alone(
+    gh_log: Path, number: int, head_sha: str, reason: str
+) -> None:
+    """Each refusal after the read names its reason, and no merge is sent."""
+    result = _merge(number, head_sha)
+
+    assert result == _refusal(reason)
+    assert _calls(gh_log) == [_read_of_pull_request(number)]
+
+
+def test_pr_merge_returns_a_failed_reads_result_and_sends_no_merge(
+    gh_log: Path,
+) -> None:
+    """A read that exits non-zero is the result, and no merge follows."""
+    result = _merge(37)
+
+    assert result == {"exit_code": 1, "stdout": "", "stderr": "HTTP 404: Not Found\n"}
+    assert _calls(gh_log) == [_read_of_pull_request(37)]
+
+
+PREFIXES_NOT_SET = (
+    "GITHUB_MERGE_HEAD_PREFIXES is not set or names no prefix; the grant's env sets it"
+)
+METHOD_NOT_SET = (
+    "GITHUB_MERGE_METHOD is not set; the grant's env sets it to squash, merge, "
+    "or rebase"
+)
+
+
+@pytest.mark.parametrize(
+    ("prefixes", "method", "reason"),
+    [
+        (None, "squash", PREFIXES_NOT_SET),
+        ("", "squash", PREFIXES_NOT_SET),
+        (" , ,, ", "squash", PREFIXES_NOT_SET),
+        *[
+            (
+                f"release/,{entry}",
+                "squash",
+                f"GITHUB_MERGE_HEAD_PREFIXES entry '{entry}' is not a branch prefix",
+            )
+            for entry in ("-x", "/release", ".x", "release/ next", "rel*", "räl")
+        ],
+        ("release/", None, METHOD_NOT_SET),
+        ("release/", "", METHOD_NOT_SET),
+        ("release/", " \n", METHOD_NOT_SET),
+        *[
+            (
+                "release/",
+                method,
+                f"GITHUB_MERGE_METHOD '{method}' is not squash, merge, or rebase",
+            )
+            for method in ("Squash", "fast-forward", "squash,merge", "squash merge")
+        ],
+        (None, None, PREFIXES_NOT_SET),
+        ("rel*", "fast-forward", "GITHUB_MERGE_HEAD_PREFIXES entry 'rel*' is not"),
+    ],
+)
+def test_pr_merge_refuses_every_call_under_a_missing_or_malformed_setting(
+    monkeypatch: pytest.MonkeyPatch,
+    gh_log: Path,
+    prefixes: str | None,
+    method: str | None,
+    reason: str,
+) -> None:
+    """Without usable settings the call is refused before gh runs.
+
+    The prefix list is checked before the method.
+    """
+    for name, setting in (
+        ("GITHUB_MERGE_HEAD_PREFIXES", prefixes),
+        ("GITHUB_MERGE_METHOD", method),
+    ):
+        if setting is None:
+            monkeypatch.delenv(name)
+        else:
+            monkeypatch.setenv(name, setting)
+
+    stderr = _merge(31)["stderr"]
+
+    assert stderr.startswith(f"github plugin refused: {reason}")
+    assert stderr.endswith("\n")
+    assert not gh_log.exists()
+
+
+def test_pull_request_head_reads_a_deleted_forks_null_head_repository() -> None:
+    """A null head_repo, as GitHub prints for a deleted fork, is read as None."""
+    stdout = json.dumps(
+        {
+            "state": "open",
+            "head_ref": "release/next",
+            "head_sha": SHA,
+            "head_repo": None,
+            "base_repo": "o/n",
+        }
+    )
+
+    head = scripts.pull_request_head("35", stdout)
+
+    assert head == scripts.PullRequestHead(
+        state="open",
+        head_ref="release/next",
+        head_sha=SHA,
+        head_repo=None,
+        base_repo="o/n",
+    )
+
+
+HEAD_FIELDS = {
+    "state": "open",
+    "head_ref": "release/next",
+    "head_sha": SHA,
+    "head_repo": "o/n",
+    "base_repo": "o/n",
+}
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "not json",
+        "",
+        "[" * 100_000,
+        "null",
+        "[]",
+        '"open"',
+        json.dumps([HEAD_FIELDS]),
+        *[
+            json.dumps({**HEAD_FIELDS, name: value})
+            for name in ("state", "head_ref", "head_sha", "base_repo")
+            for value in (None, 1, ["open"])
+        ],
+        json.dumps({**HEAD_FIELDS, "head_repo": 1}),
+        *[
+            json.dumps({key: HEAD_FIELDS[key] for key in HEAD_FIELDS if key != missing})
+            for missing in HEAD_FIELDS
+        ],
+    ],
+)
+def test_pull_request_head_refuses_a_read_that_is_not_a_head(stdout: str) -> None:
+    """Anything but an object of four strings and a string-or-null head_repo fails."""
+    with pytest.raises(
+        scripts.RefusalError, match="^pull request 9 printed no head to check$"
+    ):
+        scripts.pull_request_head("9", stdout)
 
 
 def test_run_script_runs_the_named_action_on_its_json_input() -> None:
