@@ -123,6 +123,31 @@
         "required": ["exit_code", "stdout", "stderr"],
         "additionalProperties": false
       }
+    },
+    "plan_summary": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9]+$"}
+        },
+        "required": ["run_id"],
+        "additionalProperties": false
+      },
+      "credentials": [{"env": "TFE_TOKEN"}],
+      "timeout": "2m",
+      "executable": "/plugin/bin/plan_summary",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "summary": {"type": "object"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
     }
   }
 }

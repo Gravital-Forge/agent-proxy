@@ -1,4 +1,4 @@
-"""The five script actions, and run_script, which turns their errors into results.
+"""The script actions, and run_script, which turns their errors into results.
 
 Every action reads the workspace list first. An action that takes a run ID
 reads only the run and its workspace before it checks that workspace.
@@ -7,7 +7,7 @@ reads only the run and its workspace before it checks that workspace.
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import NotRequired, TypedDict
+from typing import NotRequired, TypedDict, TypeGuard
 
 from hcp_terraform_plugin import api, workspaces
 from hcp_terraform_plugin.errors import ApiError, RefusalError
@@ -20,6 +20,12 @@ WORKSPACE_PAGE_SIZE = 100
 DEFAULT_RUN_LIMIT = 20
 RUN_OPERATIONS = "plan_only,plan_and_apply,save_plan,refresh_only,destroy,empty_apply"
 NOT_FOUND = 404
+NO_CONTENT = 204
+RESOURCE_CAP = 500
+NO_OP_ACTIONS = ["no-op"]
+PLAN_JSON_NOT_READY = "the plan JSON is not ready: the plan has not finished"
+PLAN_JSON_NOT_AN_OBJECT = "the plan JSON is not a JSON object"
+RESOURCE_CHANGES_NOT_A_LIST = "the plan JSON's resource_changes is not a list"
 
 
 class RunListInput(TypedDict):
@@ -210,6 +216,99 @@ def _log(
     return {"log": api.get_log(url)}
 
 
+def plan_summary(
+    arguments: RunInput, entries: Sequence[WorkspaceEntry]
+) -> dict[str, object]:
+    """Return the counts of the plan of the run arguments name, and what changes.
+
+    Raises:
+        RefusalError: entries do not allow the run's workspace, or the plan
+            JSON's download URL is off the download host.
+        ApiError: a read of the run, its workspace, or its plan failed, or
+            the run has no plan yet.
+    """
+    run_id = arguments["run_id"]
+    run, _workspace = _allowed_run(run_id, entries)
+    plan = _related(run, "plan", "plans")
+    if plan is None:
+        raise ApiError(f"run {run_id!r} has no plan yet")
+    return {
+        "summary": {
+            "run_id": _member(run, "id"),
+            "run_status": _member(run, "attributes", "status"),
+            "plan_status": _member(plan, "attributes", "status"),
+            "resource_additions": _member(plan, "attributes", "resource-additions"),
+            "resource_changes": _member(plan, "attributes", "resource-changes"),
+            "resource_destructions": _member(
+                plan, "attributes", "resource-destructions"
+            ),
+            "has_changes": _member(plan, "attributes", "has-changes"),
+            **_plan_resources(plan),
+        }
+    }
+
+
+def _plan_resources(plan: object) -> dict[str, object]:
+    """Return the resources plan's JSON changes, or why they are unavailable.
+
+    Raises:
+        RefusalError: the plan JSON's download URL is off the download host.
+    """
+    try:
+        plan_id = api.safe_id(_member(plan, "id"))
+        location = api.get_redirect(f"/plans/{plan_id}/json-output")
+        body = api.get_download(location)
+    except ApiError as failure:
+        if failure.status == NO_CONTENT:
+            return _resources_unavailable(PLAN_JSON_NOT_READY)
+        return _resources_unavailable(str(failure))
+    return _changing_resources(body)
+
+
+def _changing_resources(body: bytes) -> dict[str, object]:
+    """Return the address and actions of each resource the plan JSON body changes.
+
+    The decoded document holds the plan's values, secrets among them, so it
+    never leaves this function: only addresses and action lists do.
+    """
+    try:
+        document = json.loads(body)
+    except ValueError:
+        document = None
+    if not isinstance(document, dict):
+        return _resources_unavailable(PLAN_JSON_NOT_AN_OBJECT)
+    changes = document.get("resource_changes", [])
+    if not isinstance(changes, list):
+        return _resources_unavailable(RESOURCE_CHANGES_NOT_A_LIST)
+    resources = []
+    for change in changes:
+        address = _member(change, "address")
+        actions = _member(change, "change", "actions")
+        if (
+            isinstance(address, str)
+            and _is_string_list(actions)
+            and actions != NO_OP_ACTIONS
+        ):
+            resources.append({"address": address, "actions": actions})
+    reduced: dict[str, object] = {
+        "resources": resources[:RESOURCE_CAP],
+        "resources_unavailable": None,
+    }
+    if len(resources) > RESOURCE_CAP:
+        reduced["truncated"] = True
+    return reduced
+
+
+def _resources_unavailable(reason: str) -> dict[str, object]:
+    """Return null resources, with reason as why."""
+    return {"resources": None, "resources_unavailable": reason}
+
+
+def _is_string_list(value: object) -> TypeGuard[list[str]]:
+    """Return whether value is a list of strings."""
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def _allowed_run(run_id: str, entries: Sequence[WorkspaceEntry]) -> tuple[object, str]:
     """Return the run run_id names, and its workspace as organization/name.
 
@@ -270,6 +369,7 @@ ACTIONS: Mapping[str, Callable[..., dict[str, object]]] = {
     "run_view": run_view,
     "plan_log": plan_log,
     "apply_log": apply_log,
+    "plan_summary": plan_summary,
 }
 
 

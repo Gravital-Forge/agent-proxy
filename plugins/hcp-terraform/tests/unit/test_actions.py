@@ -27,21 +27,36 @@ VALID_INPUTS: dict[str, dict[str, object]] = {
     "run_view": {"run_id": "run-1"},
     "plan_log": {"run_id": "run-1"},
     "apply_log": {"run_id": "run-1"},
+    "plan_summary": {"run_id": "run-1"},
 }
-RUN_ACTIONS = ["run_view", "plan_log", "apply_log"]
+RUN_ACTIONS = ["run_view", "plan_log", "apply_log", "plan_summary"]
 SECRET = "secret-token"
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+JSON_OUTPUT_PATH = "/plans/plan-1/json-output"
+DOWNLOAD_URL = "https://archivist.terraform.io/v1/object/SIGNED-PATH?sig=SIGNED-QUERY"
+PLAN_SECRET = "plan-secret-value"
+PLAN_COUNTS = {
+    "run_id": "run-1",
+    "run_status": "applied",
+    "plan_status": "finished",
+    "resource_additions": 1,
+    "resource_changes": 2,
+    "resource_destructions": 0,
+    "has_changes": True,
+}
 
 Query = tuple[tuple[str, str], ...]
 
 
 class FakeApi:
-    """Stands in for api.get_json and api.get_log, and records each request."""
+    """Stands in for the api module's GETs, and records each request."""
 
     def __init__(self) -> None:
-        """Start with no answers, no logs, and no requests."""
+        """Start with no answers, logs, redirects, downloads, or requests."""
         self.answers: dict[tuple[str, Query], dict[str, object] | ApiError] = {}
         self.logs: dict[str, str | RefusalError] = {}
+        self.redirects: dict[str, str | ApiError] = {}
+        self.downloads: dict[str, bytes | ApiError | RefusalError] = {}
         self.requests: list[str] = []
 
     def answer(
@@ -72,6 +87,22 @@ class FakeApi:
         if isinstance(log, RefusalError):
             raise log
         return log
+
+    def get_redirect(self, path: str) -> str:
+        """Record path, then return or raise its Location."""
+        self.requests.append(path)
+        location = self.redirects[path]
+        if isinstance(location, ApiError):
+            raise location
+        return location
+
+    def get_download(self, url: str) -> bytes:
+        """Record url, then return or raise its body."""
+        self.requests.append(url)
+        body = self.downloads[url]
+        if isinstance(body, ApiError | RefusalError):
+            raise body
+        return body
 
 
 def _key(query: Mapping[str, str] | None) -> Query:
@@ -151,6 +182,7 @@ def _serve_listed_run(fake: FakeApi) -> None:
                     "resource-additions": 1,
                     "resource-changes": 2,
                     "resource-destructions": 0,
+                    "has-changes": True,
                     "log-read-url": PLAN_LOG_URL,
                 },
             }
@@ -204,6 +236,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeApi:
     fake_api = FakeApi()
     monkeypatch.setattr(api, "get_json", fake_api.get_json)
     monkeypatch.setattr(api, "get_log", fake_api.get_log)
+    monkeypatch.setattr(api, "get_redirect", fake_api.get_redirect)
+    monkeypatch.setattr(api, "get_download", fake_api.get_download)
     monkeypatch.setenv("HCP_TERRAFORM_WORKSPACES", "o/listed")
     return fake_api
 
@@ -225,8 +259,8 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HCP_TERRAFORM_WORKSPACES", "o/listed")
 
 
-def test_the_actions_are_the_five_reads() -> None:
-    """ACTIONS names exactly the five read actions."""
+def test_the_actions_are_the_reads_the_tests_drive() -> None:
+    """ACTIONS names exactly the read actions VALID_INPUTS gives an input for."""
     assert set(actions.ACTIONS) == set(VALID_INPUTS)
 
 
@@ -633,3 +667,254 @@ def test_a_log_url_refusal_becomes_a_refusal_result(fake: FakeApi) -> None:
     assert _call("plan_log", {"run_id": "run-1"}) == _refusal(
         "hcp-terraform plugin refused: log-read-url is off the log host\n"
     )
+
+
+def _change(address: object, actions: object) -> dict[str, object]:
+    return {
+        "address": address,
+        "mode": "managed",
+        "change": {"actions": actions, "before": None, "after": {}},
+    }
+
+
+def _plan_json(*changes: object) -> bytes:
+    return json.dumps(
+        {"format_version": "1.2", "resource_changes": list(changes)}
+    ).encode()
+
+
+def _serve_plan_json(fake: FakeApi, body: bytes | ApiError | RefusalError) -> None:
+    _serve_listed_run(fake)
+    fake.redirects[JSON_OUTPUT_PATH] = DOWNLOAD_URL
+    fake.downloads[DOWNLOAD_URL] = body
+
+
+def _summary(**members: object) -> dict[str, object]:
+    return _success(summary={**PLAN_COUNTS, **members})
+
+
+def _unavailable(reason: str) -> dict[str, object]:
+    return _summary(resources=None, resources_unavailable=reason)
+
+
+def test_plan_summary_returns_the_changing_resources_in_plan_order(
+    fake: FakeApi,
+) -> None:
+    """The counts come from the plan, and every entry but a no-op from its JSON."""
+    _serve_plan_json(
+        fake,
+        _plan_json(
+            _change("aws_s3_bucket.logs", ["create"]),
+            _change("aws_iam_role.unchanged", ["no-op"]),
+            _change("azurerm_key_vault.main", ["delete", "create"]),
+            _change("aws_iam_role.reader", ["update"]),
+            _change("aws_instance.old", ["no-op", "delete"]),
+        ),
+    )
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _summary(
+        resources=[
+            {"address": "aws_s3_bucket.logs", "actions": ["create"]},
+            {"address": "azurerm_key_vault.main", "actions": ["delete", "create"]},
+            {"address": "aws_iam_role.reader", "actions": ["update"]},
+            {"address": "aws_instance.old", "actions": ["no-op", "delete"]},
+        ],
+        resources_unavailable=None,
+    )
+    assert fake.requests == [
+        "/runs/run-1",
+        "/workspaces/ws-listed",
+        "/plans/plan-1",
+        JSON_OUTPUT_PATH,
+        DOWNLOAD_URL,
+    ]
+
+
+def test_plan_summary_gives_null_for_what_the_plan_does_not_say(
+    fake: FakeApi,
+) -> None:
+    """A count or status the plan answer lacks is null."""
+    _serve_plan_json(fake, _plan_json())
+    fake.answer("/plans/plan-1", {"data": {"id": "plan-1", "type": "plans"}})
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _summary(
+        plan_status=None,
+        resource_additions=None,
+        resource_changes=None,
+        resource_destructions=None,
+        has_changes=None,
+        resources=[],
+        resources_unavailable=None,
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _change(7, ["create"]),
+        _change(None, ["create"]),
+        _change("a.b", "create"),
+        _change("a.b", [1]),
+        _change("a.b", None),
+        {"address": "a.b"},
+        {"address": "a.b", "change": ["create"]},
+        "a.b",
+    ],
+)
+def test_plan_summary_skips_an_entry_it_cannot_read(
+    fake: FakeApi, entry: object
+) -> None:
+    """An entry with no string address or no list of string actions is dropped."""
+    _serve_plan_json(fake, _plan_json(entry, _change("c.d", ["create"])))
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _summary(
+        resources=[{"address": "c.d", "actions": ["create"]}],
+        resources_unavailable=None,
+    )
+
+
+def test_plan_summary_cuts_more_than_500_resources_to_500(fake: FakeApi) -> None:
+    """501 changing resources give the first 500 and truncated."""
+    changes = [_change(f"r.n{index}", ["create"]) for index in range(501)]
+    _serve_plan_json(fake, _plan_json(*changes))
+
+    result = _call("plan_summary", {"run_id": "run-1"})
+
+    assert result["summary"]["truncated"] is True
+    assert result["summary"]["resources"] == [
+        {"address": f"r.n{index}", "actions": ["create"]} for index in range(500)
+    ]
+
+
+def test_plan_summary_keeps_500_resources_untruncated(fake: FakeApi) -> None:
+    """500 changing resources beside a no-op are whole, with no truncated member."""
+    changes = [_change(f"r.n{index}", ["create"]) for index in range(500)]
+    _serve_plan_json(fake, _plan_json(_change("r.same", ["no-op"]), *changes))
+
+    result = _call("plan_summary", {"run_id": "run-1"})
+
+    assert "truncated" not in result["summary"]
+    assert len(result["summary"]["resources"]) == 500
+
+
+@pytest.mark.parametrize(
+    ("redirect", "download", "reason"),
+    [
+        (
+            ApiError(f"GET {JSON_OUTPUT_PATH} answered 204, not a redirect", 204),
+            None,
+            "the plan JSON is not ready: the plan has not finished",
+        ),
+        (
+            ApiError(f"GET {JSON_OUTPUT_PATH} answered 403: forbidden", 403),
+            None,
+            f"GET {JSON_OUTPUT_PATH} answered 403: forbidden",
+        ),
+        (
+            DOWNLOAD_URL,
+            ApiError("the plan JSON download answered 404", status=404),
+            "the plan JSON download answered 404",
+        ),
+        (
+            DOWNLOAD_URL,
+            ApiError("the plan JSON download failed: TimeoutError"),
+            "the plan JSON download failed: TimeoutError",
+        ),
+    ],
+)
+def test_plan_summary_keeps_the_counts_when_the_plan_json_cannot_be_read(
+    fake: FakeApi, redirect: str | ApiError, download: ApiError | None, reason: str
+) -> None:
+    """A failed redirect or download gives null resources and the reason."""
+    _serve_listed_run(fake)
+    fake.redirects[JSON_OUTPUT_PATH] = redirect
+    if download is not None:
+        fake.downloads[DOWNLOAD_URL] = download
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _unavailable(reason)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b"[]", "the plan JSON is not a JSON object"),
+        (b'"resource_changes"', "the plan JSON is not a JSON object"),
+        (b"{not json", "the plan JSON is not a JSON object"),
+        (b"\xff\xfe", "the plan JSON is not a JSON object"),
+        (
+            b'{"resource_changes": {"a.b": ["create"]}}',
+            "the plan JSON's resource_changes is not a list",
+        ),
+    ],
+)
+def test_plan_summary_gives_null_resources_for_a_plan_json_it_cannot_read(
+    fake: FakeApi, body: bytes, reason: str
+) -> None:
+    """A body that is not an object holding a resource_changes list gives null."""
+    _serve_plan_json(fake, body)
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _unavailable(reason)
+
+
+def test_plan_summary_reads_an_absent_resource_changes_as_no_change(
+    fake: FakeApi,
+) -> None:
+    """A plan JSON with no resource_changes member is an empty list."""
+    _serve_plan_json(fake, b'{"format_version": "1.2"}')
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _summary(
+        resources=[], resources_unavailable=None
+    )
+
+
+def test_plan_summary_refuses_a_download_url_off_the_download_host(
+    fake: FakeApi,
+) -> None:
+    """get_download's refusal of the Location is exit code 2 with the prefix."""
+    _serve_plan_json(
+        fake, RefusalError("the plan JSON download URL is https://evil.example")
+    )
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _refusal(
+        "hcp-terraform plugin refused: the plan JSON download URL is "
+        "https://evil.example\n"
+    )
+
+
+def test_plan_summary_fails_on_a_run_with_no_plan(fake: FakeApi) -> None:
+    """A run with no plan yet is exit code 1, and nothing past the run is read."""
+    fake.answer("/runs/run-1", _run(plan_id=None))
+    fake.answer("/workspaces/ws-listed", _workspace())
+
+    assert _call("plan_summary", {"run_id": "run-1"}) == _failure(
+        "run 'run-1' has no plan yet\n"
+    )
+    assert fake.requests == ["/runs/run-1", "/workspaces/ws-listed"]
+
+
+def test_plan_summary_returns_no_value_from_the_plan_json(fake: FakeApi) -> None:
+    """Values in before, after, variables, and prior_state never reach the result."""
+    entry = {
+        "address": "aws_db_instance.main",
+        "change": {
+            "actions": ["update"],
+            "before": {"password": PLAN_SECRET},
+            "after": {"password": PLAN_SECRET},
+            "after_unknown": {},
+        },
+    }
+    body = json.dumps(
+        {
+            "variables": {"db_password": {"value": PLAN_SECRET}},
+            "prior_state": {"values": {"password": PLAN_SECRET}},
+            "resource_changes": [entry],
+        }
+    ).encode()
+    _serve_plan_json(fake, body)
+
+    result = _call("plan_summary", {"run_id": "run-1"})
+
+    assert result["summary"]["resources"] == [
+        {"address": "aws_db_instance.main", "actions": ["update"]}
+    ]
+    assert PLAN_SECRET not in json.dumps(result)

@@ -33,6 +33,7 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
     "run_view": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
     "plan_log": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
     "apply_log": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
+    "plan_summary": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
 }
 # Each action's data member on success, and that member's schema.
 DATA_MEMBERS: dict[str, tuple[str, dict[str, object]]] = {
@@ -41,6 +42,7 @@ DATA_MEMBERS: dict[str, tuple[str, dict[str, object]]] = {
     "run_view": ("run", {"type": "object"}),
     "plan_log": ("log", {"type": "string"}),
     "apply_log": ("log", {"type": "string"}),
+    "plan_summary": ("summary", {"type": "object"}),
 }
 
 
@@ -81,7 +83,7 @@ def test_manifest_parses_with_no_warning(manifest: Manifest) -> None:
     assert manifest.warnings() == ()
 
 
-def test_manifest_declares_the_five_reads(manifest: Manifest) -> None:
+def test_manifest_declares_the_actions_modules_reads(manifest: Manifest) -> None:
     """The manifest's actions are exactly the actions module's."""
     assert set(manifest.actions) == set(INPUTS) == set(actions.ACTIONS)
 
@@ -141,6 +143,8 @@ def test_every_action_refuses_an_unknown_member(manifest: Manifest) -> None:
         ("run_view", {"run_id": "run-1/../x"}),
         ("plan_log", {"run_id": "run-1", "force": True}),
         ("apply_log", {}),
+        ("plan_summary", {"run_id": "plan-1"}),
+        ("plan_summary", {"run_id": "run-1", "wait_seconds": 1}),
     ],
 )
 def test_action_refuses_an_input_outside_its_schema(
@@ -161,6 +165,7 @@ def test_action_refuses_an_input_outside_its_schema(
         ("run_view", {"run_id": "run-AbC123"}),
         ("plan_log", {"run_id": "run-1"}),
         ("apply_log", {"run_id": "run-1"}),
+        ("plan_summary", {"run_id": "run-1"}),
     ],
 )
 def test_action_accepts_an_input_inside_its_schema(
