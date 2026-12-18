@@ -728,15 +728,32 @@ URL, and `org.opencontainers.image.version`, set to the version. After each push
 the image's digest reference, `<registry>/<name>@sha256:<digest>`, as one line on stdout. The build
 and push output goes to stderr, so stdout holds only the image references.
 
-`.github/workflows/release.yml` runs when the project's maintainers publish a GitHub release. Its
-one job, `images`, refuses a release marked as a pre-release, and a tag that is not
-`v<major>.<minor>.<patch>`, before it checks out, so neither publishes an image. It logs in to GHCR
-with the job's token, and runs `build-images.sh` with the tag's version without the `v`, the
-registry `ghcr.io/gravital-forge`, and the repository's URL. It then writes each image's reference
-into the release notes under a `## Images` heading, one bullet each. On a re-run, it replaces that
-heading and everything after it. The workflow holds `contents: read`; the job holds
-`contents: write`, to edit the release notes, and `packages: write`, to push. Event data reaches
-each script through the step's environment, never through the script's text.
+`.github/workflows/release.yml` runs after the `ci` workflow completes on `main`. Its one job,
+`publish`, runs only when that `ci` run was a push and succeeded, so a release publishes only a
+commit that CI passed. A fork's pull request from a branch named `main` triggers the workflow too,
+so each triggering event has its own concurrency group, and such a run never displaces a pending
+push run. The job does not take the pushed commit as its target. Its target is the last commit on
+the pushed commit's first-parent history that changed `CHANGELOG.md`, which only a release pull
+request's merge does. A later push, or a cancelled run, therefore still releases that merge, and
+never a commit on top of it.
+
+`python -m release_tools publish-plan`, in `tools/release/`, makes every publish decision. It reads
+the target's newest `## X.Y.Z` heading and the tag of every existing GitHub release. A release that
+exists for that version is the done state, so the run does nothing. A `vX.Y.Z` tag with no release
+fails the run, because something other than this workflow made the tag. A version that is not above
+the newest `vX.Y.Z` tag fails the run too, because its release would become the latest and go
+backwards. Otherwise the job checks out the target, logs in to GHCR with the job's token, and runs
+`build-images.sh` with the version, the registry `ghcr.io/gravital-forge`, and the repository's URL.
+The build comes before the release, so a failed build creates no tag and no release, and a re-run
+starts clean. The job then creates the release at the target. Its notes are the entry that
+`python -m release_tools notes` prints from `CHANGELOG.md`, with each relative link rewritten to the
+file at the release's tag, followed by an `## Images` heading and each image's reference, one bullet
+each. The workflow holds `contents: read`; the job holds `contents: write`, to create the release,
+and `packages: write`, to push. Event data reaches each script through the step's environment, never
+through the script's text.
+
+[Changes and releases](../CONTRIBUTING.md#changes-and-releases) in the contributing guide gives how
+a release pull request writes the `CHANGELOG.md` entry from the fragments.
 
 The `images` job in `.github/workflows/ci.yml` runs `build-images.sh` with the version `0.0.0` on
 each pull request and each push to `main`. It pushes to a `registry:3` service container that lives

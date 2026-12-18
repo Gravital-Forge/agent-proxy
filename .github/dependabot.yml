@@ -16,9 +16,12 @@ updates:
       - "/plugins/git/tests/fixture-image"
     schedule:
       interval: weekly
+    labels: [dependencies, no-release]
   - package-ecosystem: uv
     directories:
       - "/core/agent-proxy"
       - "/plugins/*"
+      - "/tools/*"
     schedule:
       interval: weekly
+    labels: [dependencies, no-release]

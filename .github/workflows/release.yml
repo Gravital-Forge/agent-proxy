@@ -1,55 +1,108 @@
 name: release
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
+# A pull request's CI on a branch named main also triggers this workflow, so
+# the group is per triggering event: such a run never displaces a pending push.
+concurrency:
+  group: release-${{ github.event.workflow_run.event }}
+  cancel-in-progress: false
 defaults:
   run:
     shell: bash
 jobs:
-  images:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      - name: Refuse a pre-release, and a tag that is not v<major>.<minor>.<patch>
-        env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
-        run: |
-          if [[ "$PRERELEASE" != false ]]; then
-            echo "a pre-release publishes no images, and '$TAG' is marked as a pre-release" >&2
-            exit 1
-          fi
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "the release tag must be v<major>.<minor>.<patch>, got '$TAG'" >&2
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
           persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - name: Plan the publish
+        id: plan
+        working-directory: tools/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          plan="$(uv run --no-dev python -m release_tools publish-plan --repo-root "$GITHUB_WORKSPACE" --ref "$SHA" --releases "$RUNNER_TEMP/releases")"
+          echo "$plan"
+          read -r action version target <<< "$plan"
+          case "$action" in
+            skip)
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              ;;
+            publish)
+              {
+                echo "version=$version"
+                echo "target=$target"
+              } >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "publish-plan printed a line this workflow does not know: '$plan'" >&2
+              exit 1
+              ;;
+          esac
+      - name: Check out the release target, and refuse a tag that is not v<major>.<minor>.<patch>
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          if [[ ! "v$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "the release tag must be v<major>.<minor>.<patch>, got 'v$VERSION'" >&2
+            exit 1
+          fi
+          git checkout --detach "$TARGET"
       - name: Log in to GHCR
+        if: steps.plan.outputs.skip != 'true'
         env:
           REGISTRY_PASSWORD: ${{ github.token }}
         run: >-
           docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           <<< "$REGISTRY_PASSWORD"
       - name: Build the images and push them to GHCR
-        run: >-
-          core/docker/build-images.sh "${TAG#v}" ghcr.io/gravital-forge
-          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > "$RUNNER_TEMP/references"
-      - name: Write the image references into the release notes
+        if: steps.plan.outputs.skip != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: >-
+          core/docker/build-images.sh "$VERSION" ghcr.io/gravital-forge
+          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > "$RUNNER_TEMP/references"
+      - name: Write the release notes and the image references
+        if: steps.plan.outputs.skip != 'true'
+        working-directory: tools/release
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          body="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body | sed '/^## Images\r\?$/,$d')"
+          notes="$(uv run --no-dev python -m release_tools notes --repo-root "$GITHUB_WORKSPACE" --version "$VERSION" --repo-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")"
           {
-            printf '%s\n\n## Images\n\n' "$body"
+            printf '%s\n\n## Images\n\n' "$notes"
             while IFS= read -r reference; do
               printf -- "- \`%s\`\n" "$reference"
             done < "$RUNNER_TEMP/references"
           } > "$RUNNER_TEMP/notes.md"
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Create the release and its tag at the target
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: >-
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$TARGET"
+          --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest

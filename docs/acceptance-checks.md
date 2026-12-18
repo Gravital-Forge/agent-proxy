@@ -233,8 +233,8 @@ README.
 12. **Release mode.** This check shows that an instance provisioned in release mode runs on the
     published images: the instance image names its verifier by digest, the service user's daemon
     holds the verifier at that digest, and a call succeeds through it. Take a clean host and a
-    release that the project's maintainers have published, whose packages are all public on GHCR.
-    Check out the release's tag, and provision with `--release <version>` and the full config. Do
+    published release whose packages are all public on GHCR. Check out the release's tag, and
+    provision with `--release <version>` and the full config. Do
     [The first start](deployment.md#the-first-start). Then read the verifier's reference from the
     instance image:
 
