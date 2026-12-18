@@ -523,10 +523,12 @@ README.
     does.
 
     Take a repository, `<repo>` below, as `owner/name`, and a GitHub App installed on it with
-    Contents and Pull requests "Read and write". Store a token of that App as `github-token`. Give
-    the repository's `main` a ruleset that requires one approving review and names the App as a
-    bypass actor in `pull_request` mode. Give a `github.pr_merge` grant shaped like the one in the
-    plugin's [A grant](../plugins/github/README.md#a-grant), with `GITHUB_REPOS: "<repo>"`,
+    Contents and Pull requests "Read and write". Provide that App's installation token as check 14
+    does, because an installation token lasts an hour and a stored one goes stale. Give the
+    repository's `main` a ruleset that requires one approving review and names the App as a bypass
+    actor in `pull_request` mode. Give a `github.pr_merge` grant shaped like the one in the plugin's
+    [A grant](../plugins/github/README.md#a-grant), whose `credentials` give that provided
+    credential as `GH_TOKEN`, with `GITHUB_REPOS: "<repo>"`,
     `GITHUB_MERGE_HEAD_PREFIXES: "release/"`, and `GITHUB_MERGE_METHOD` set to a method the
     repository allows. Put the config in force as
     [Changing the config](deployment.md#changing-the-config) gives.
