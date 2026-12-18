@@ -90,8 +90,8 @@ and the counts still come back. The reasons are these:
 
 `plan_summary` reads the plan's JSON from the plan's `json-output-redacted`. HashiCorp does not
 document that endpoint. The Terraform CLI reads it for a run in HCP Terraform. The endpoint needs a
-token that can read the run, not admin access to the workspace. When HCP Terraform refuses the token or
-the plan, `plan_summary` still returns the counts, with `resources` null and the reason HCP
+token that can read the run, not admin access to the workspace. When HCP Terraform refuses the token
+or the plan, `plan_summary` still returns the counts, with `resources` null and the reason HCP
 Terraform's answer gave.
 
 [Where the token goes](#where-the-token-goes) gives how the plugin reads the plan JSON. A download
