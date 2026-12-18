@@ -3,6 +3,7 @@ from fake_git import FakeGit
 
 from release_tools import check_pr
 from release_tools.check_pr import Change, Failed, Passed
+from release_tools.errors import ReleaseError
 from release_tools.fragments import Fragment, FragmentScan
 
 BASE = "base1"
@@ -197,3 +198,53 @@ def test_check_pr_judges_the_diff_and_the_fragments_at_head() -> None:
     verdict = check_pr.check_pr(git, BASE, HEAD, FEATURE, NO_LABELS)
 
     assert verdict == Passed(check_pr.FRAGMENT_ADDED_REASON)
+
+
+def _exists(path: str) -> tuple[str, ...]:
+    return ("cat-file", "-e", f"{HEAD}:{path}")
+
+
+def _missing(path: str) -> ReleaseError:
+    return ReleaseError(f"git cat-file -e {HEAD}:{path} exited 128: fatal: no path")
+
+
+def test_broken_links_names_each_relative_target_head_does_not_hold() -> None:
+    """Each target is checked without its anchor; absolute targets are not."""
+    linked = Fragment(
+        name="linked.patch.md",
+        level="patch",
+        body="- [a](docs/a.md#part), [b](<docs/b c.md>), [c](docs/), and "
+        "[d](https://x.example/d), [e](core/e.py#L1).",
+    )
+    git = FakeGit(
+        {
+            _exists("docs/a.md"): "",
+            _exists("docs/b c.md"): _missing("docs/b c.md"),
+            _exists("docs/"): "",
+            _exists("core/e.py"): _missing("core/e.py"),
+        }
+    )
+
+    assert check_pr.broken_links(git, HEAD, (FRAGMENT, linked)) == (
+        "changes/linked.patch.md: the link docs/b c.md names no file or directory "
+        "at head1",
+        "changes/linked.patch.md: the link core/e.py#L1 names no file or directory "
+        "at head1",
+    )
+
+
+@pytest.mark.parametrize("branch", [FEATURE, "release/next"])
+def test_check_pr_fails_a_broken_link_on_every_branch(branch: str) -> None:
+    """The link rule is a fragment rule, so it holds on a release/ branch too."""
+    git = FakeGit(
+        {
+            DIFF: "A\0changes/feature.patch.md\0",
+            LS_TREE: "100644 blob 1111\tchanges/feature.patch.md\0",
+            ("cat-file", "blob", f"{HEAD}:changes/feature.patch.md"): "- [a](a.md).\n",
+            _exists("a.md"): _missing("a.md"),
+        }
+    )
+
+    assert check_pr.check_pr(git, BASE, HEAD, branch, NO_LABELS) == Failed(
+        ("changes/feature.patch.md: the link a.md names no file or directory at head1",)
+    )

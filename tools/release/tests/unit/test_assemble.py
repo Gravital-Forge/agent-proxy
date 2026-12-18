@@ -49,13 +49,14 @@ def _git(
     log: str,
     tags: str = "v0.8.0\n",
     is_ancestor: str | Exception = "",
+    changelog: str = REF_CHANGELOG,
 ) -> FakeGit:
     answers: dict[tuple[str, ...], str | Exception] = {
         LS_TREE: "".join(_blob(name) for name in fragments),
         IS_ANCESTOR: is_ancestor,
         TAGS: tags,
         LOG: log,
-        SHOW_CHANGELOG: REF_CHANGELOG,
+        SHOW_CHANGELOG: changelog,
     }
     answers.update({_cat(name): body for name, body in fragments.items()})
     return FakeGit(answers)
@@ -191,19 +192,47 @@ def test_used_fragments_in_the_working_tree_are_deleted(root: Path) -> None:
     assert _entries(root) == ["local.patch.md"]
 
 
+def test_an_untagged_changelog_version_above_the_newest_tag_is_the_base(
+    root: Path,
+) -> None:
+    """A release merged but not yet tagged still counts, so versions never go back."""
+    changelog = "# Changelog\n\n## 0.9.0\n\n- Nine.\n\n## 0.8.0\n\n- Eight.\n"
+    git = _git({"a.patch.md": "- A.\n"}, _commit(1, "a.patch.md"), changelog=changelog)
+
+    assert assemble(git, root, REF) == Version(0, 9, 1)
+    assert _changelog(root).startswith("# Changelog\n\n## 0.9.1\n\n- A.\n\n## 0.9.0\n")
+
+
+def test_a_newest_tag_above_the_changelog_version_is_the_base(root: Path) -> None:
+    """The higher of the two is the base, whichever holds it."""
+    git = _git({"a.patch.md": "- A.\n"}, _commit(1, "a.patch.md"), "v0.8.4\n")
+
+    assert assemble(git, root, REF) == Version(0, 8, 5)
+
+
 @pytest.mark.parametrize(
-    ("tags", "message"),
+    ("tags", "changelog", "message"),
     [
-        ("v1.0.0\nv0.8.0\n", r"^the newest tag v1\.0\.0 is at or above v1\.0\.0"),
-        ("", r"^no tag matches"),
+        (
+            "v1.0.0\nv0.8.0\n",
+            REF_CHANGELOG,
+            r"^the newest version v1\.0\.0 is at or above v1\.0\.0",
+        ),
+        (
+            "v0.8.0\n",
+            "# Changelog\n\n## 1.0.0\n\n- One.\n",
+            r"^the newest version v1\.0\.0 is at or above v1\.0\.0",
+        ),
+        ("", REF_CHANGELOG, r"^no tag matches"),
+        ("v0.8.0\n", "# Changelog\n", r"^CHANGELOG\.md holds no ## X\.Y\.Z heading"),
     ],
 )
-def test_no_usable_newest_tag_is_an_error_and_nothing_is_written(
-    root: Path, tags: str, message: str
+def test_no_usable_newest_version_is_an_error_and_nothing_is_written(
+    root: Path, tags: str, changelog: str, message: str
 ) -> None:
-    """With no vX.Y.Z tag, or one at 1.0 or above, nothing is assembled."""
+    """No vX.Y.Z tag, no changelog version, or a base at 1.0 assembles nothing."""
     (root / "changes" / "a.patch.md").write_text("- A.\n")
-    git = _git({"a.patch.md": "- A.\n"}, _commit(1, "a.patch.md"), tags)
+    git = _git({"a.patch.md": "- A.\n"}, _commit(1, "a.patch.md"), tags, "", changelog)
 
     with pytest.raises(ReleaseError, match=message):
         assemble(git, root, REF)
@@ -212,9 +241,10 @@ def test_no_usable_newest_tag_is_an_error_and_nothing_is_written(
 
 def test_a_ref_changelog_that_holds_the_version_is_an_error(root: Path) -> None:
     """Assembling a version the ref's changelog already holds is refused."""
-    (root / "changes" / "a.minor.md").write_text("- A.\n")
-    git = _git({"a.minor.md": "- A.\n"}, _commit(1, "a.minor.md"), "v0.7.9\n")
+    (root / "changes" / "a.patch.md").write_text("- A.\n")
+    changelog = "# Changelog\n\n## 0.8.0\n\n- Eight.\n\n## 0.8.1\n\n- Odd.\n"
+    git = _git({"a.patch.md": "- A.\n"}, _commit(1, "a.patch.md"), changelog=changelog)
 
-    with pytest.raises(ReleaseError, match=r"^CHANGELOG\.md already holds ## 0\.8\.0"):
+    with pytest.raises(ReleaseError, match=r"^CHANGELOG\.md already holds ## 0\.8\.1"):
         assemble(git, root, REF)
-    assert (_changelog(root), _entries(root)) == (WORKING_CHANGELOG, ["a.minor.md"])
+    assert (_changelog(root), _entries(root)) == (WORKING_CHANGELOG, ["a.patch.md"])

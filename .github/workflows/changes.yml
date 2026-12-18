@@ -4,6 +4,10 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 permissions:
   contents: read
+# Dependabot opens a pull request and labels it at once; one run each is enough.
+concurrency:
+  group: changes-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   fragments:
     runs-on: ubuntu-latest

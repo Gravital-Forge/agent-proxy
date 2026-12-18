@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).parents[2]
@@ -11,6 +12,14 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "test@example.invalid",
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
+}
+# The C locale with coercion and UTF-8 mode off makes ASCII Python's default
+# file encoding; stdout stays UTF-8, so only the file reads and writes differ.
+ASCII_LOCALE = {
+    "LC_ALL": "C",
+    "PYTHONCOERCECLOCALE": "0",
+    "PYTHONUTF8": "0",
+    "PYTHONIOENCODING": "utf-8",
 }
 
 
@@ -42,7 +51,7 @@ class Repo:
                 path.unlink()
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content)
+                path.write_text(content, encoding="utf-8")
         self.git("add", "--all")
         self.git("commit", "--quiet", "--message", "change")
         return self.head()
@@ -70,7 +79,7 @@ class Repo:
 
     def read(self, name: str) -> str:
         """Return the working tree's file name."""
-        return (self.root / name).read_text()
+        return (self.root / name).read_text(encoding="utf-8")
 
     def changes(self) -> list[str]:
         """Return the sorted names the working tree's changes/ holds."""
@@ -82,13 +91,20 @@ class Repo:
         )
 
 
-def release_tools(*args: str) -> tuple[int, str, str]:
-    """Run python -m release_tools with args; return its exit, stdout, and stderr."""
+def release_tools(
+    *args: str, env: Mapping[str, str] | None = None
+) -> tuple[int, str, str]:
+    """Run python -m release_tools with args, adding env to the environment.
+
+    Returns:
+        The exit, the stdout, and the stderr.
+    """
     completed = subprocess.run(  # noqa: S603 - fixed arguments the test chooses
         [sys.executable, "-m", "release_tools", *args],
         capture_output=True,
         check=False,
         cwd=PACKAGE_DIR,
-        text=True,
+        encoding="utf-8",
+        env={**os.environ, **(env or {})},
     )
     return (completed.returncode, completed.stdout, completed.stderr)

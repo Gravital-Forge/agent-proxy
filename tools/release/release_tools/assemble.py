@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from release_tools.changelog import CHANGELOG, insert_entry
+from release_tools.changelog import CHANGELOG, first_version, insert_entry
 from release_tools.errors import ReleaseError
 from release_tools.fragments import CHANGES_DIR, Fragment, read_fragments
 from release_tools.git import Git
@@ -11,15 +11,19 @@ from release_tools.version import Version, newest_tag, next_version
 def assemble(git: Git, root: Path, ref: str) -> Version | None:
     """Write ref's next release into the working tree at root.
 
-    Every input is read from ref through git. The working tree takes ref's
-    CHANGELOG.md with the new entry, and loses each used fragment it holds.
+    Every input is read from ref through git. The next version counts up from
+    the higher of the newest vX.Y.Z tag and ref's newest changelog version, so
+    a release merged but not yet tagged is never assembled again or below.
+    The working tree takes ref's CHANGELOG.md with the new entry, and loses
+    each used fragment it holds.
 
     Returns:
         The assembled version, or None when ref holds no fragment.
 
     Raises:
         ReleaseError: an entry of changes/ is bad, HEAD has not merged ref, no
-            usable newest tag exists, a fragment has no merge order, or the
+            vX.Y.Z tag exists, ref's changelog names no version, the higher of
+            the two is 1.0.0 or above, a fragment has no merge order, or the
             changelog holds the version.
     """
     scan = read_fragments(git, ref)
@@ -28,16 +32,16 @@ def assemble(git: Git, root: Path, ref: str) -> Version | None:
     _require_merged(git, ref)
     if not scan.fragments:
         return None
+    changelog = git("cat-file", "blob", f"{ref}:{CHANGELOG}")
     version = next_version(
-        newest_tag(git), [fragment.level for fragment in scan.fragments]
+        max(newest_tag(git), first_version(changelog)),
+        [fragment.level for fragment in scan.fragments],
     )
     ordered = in_merge_order(git, ref, scan.fragments)
-    changelog = insert_entry(
-        git("cat-file", "blob", f"{ref}:{CHANGELOG}"),
-        version,
-        [fragment.body for fragment in ordered],
+    assembled = insert_entry(
+        changelog, version, [fragment.body for fragment in ordered]
     )
-    (root / CHANGELOG).write_text(changelog)
+    (root / CHANGELOG).write_text(assembled, encoding="utf-8")
     for fragment in ordered:
         (root / CHANGES_DIR / fragment.name).unlink(missing_ok=True)
     return version

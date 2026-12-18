@@ -38,17 +38,22 @@ def parse_version(text: str) -> Version:
     return Version(int(match[1]), int(match[2]), int(match[3]))
 
 
+def tag_versions(git: Git) -> list[Version]:
+    """Return the version each vX.Y.Z tag names, in git's listing order."""
+    return [
+        parse_version(tag.removeprefix(TAG_PREFIX))
+        for tag in git("tag", "--list", f"{TAG_PREFIX}*").splitlines()
+        if VERSION.match(tag.removeprefix(TAG_PREFIX))
+    ]
+
+
 def newest_tag(git: Git) -> Version:
     """Return the highest version that a vX.Y.Z tag names.
 
     Raises:
         ReleaseError: no tag matches vX.Y.Z.
     """
-    versions = [
-        parse_version(tag.removeprefix(TAG_PREFIX))
-        for tag in git("tag", "--list", f"{TAG_PREFIX}*").splitlines()
-        if VERSION.match(tag.removeprefix(TAG_PREFIX))
-    ]
+    versions = tag_versions(git)
     if not versions:
         raise ReleaseError("no tag matches v<major>.<minor>.<patch>")
     return max(versions)
@@ -63,7 +68,7 @@ def next_version(newest: Version, levels: Iterable[Level]) -> Version:
     """
     if newest.major >= 1:
         raise ReleaseError(
-            f"the newest tag {newest.tag} is at or above v1.0.0, "
+            f"the newest version {newest.tag} is at or above v1.0.0, "
             "and assemble releases only below 1.0"
         )
     if "minor" in levels:

@@ -32,9 +32,11 @@ def _version(value: str) -> Version:
 
 def _read_text(path: Path) -> str:
     try:
-        return path.read_text()
+        return path.read_text(encoding="utf-8")
     except OSError as error:
         raise ReleaseError(f"{path}: {error.strerror or error}") from None
+    except UnicodeDecodeError:
+        raise ReleaseError(f"{path}: the file is not UTF-8") from None
 
 
 def _check_pr(args: argparse.Namespace) -> int:

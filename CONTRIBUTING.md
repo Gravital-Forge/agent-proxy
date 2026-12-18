@@ -11,7 +11,8 @@ You need these tools on the host:
 - poethepoet, the task runner that runs each package's checks. Install it with
   `uv tool install poethepoet`.
 - shellcheck, which the core package's lint runs on the scripts in `core/docker/`.
-- Docker with a rootless daemon, for the integration tests.
+- Docker with a rootless daemon, for the integration tests of the core and plugin packages.
+  `tools/release`'s integration tests need only git.
 
 The verifier's Go code is format-checked, vetted, tested, and built inside its Dockerfile, and the
 test plugin's setid probe is format-checked, vetted, and built inside the test plugin's Dockerfile.
@@ -33,8 +34,9 @@ directory:
 - `poe lint` runs ruff's lint and its format check. In the core package, it also runs shellcheck.
 - `poe test` runs the unit tests under coverage, then prints the coverage report. In
   `tools/release`, it runs the integration tests too, because they need only git.
-- `poe test-integration` runs the integration tests on the Docker daemon that `DOCKER_HOST` names.
-  That daemon must be rootless. For the rootless daemon of your own user:
+- `poe test-integration` runs the integration tests. In the core and plugin packages, they run on
+  the Docker daemon that `DOCKER_HOST` names, and that daemon must be rootless. For the rootless
+  daemon of your own user:
 
   ```sh
   DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock poe test-integration
@@ -99,6 +101,8 @@ The prune needs `--all`, because without it a tagged image survives.
   `core/agent-proxy/tests/integration/test_runner.py` runs it, as
   [The seccomp profile](docs/architecture.md#the-seccomp-profile) gives.
 - Each plugin package holds its own unit and integration tests, which its README describes.
+- A package under `tools/` needs no Docker. Its unit tests fake git through a stub, and its
+  integration tests build real temporary git repositories.
 
 ## Writing tests
 
@@ -139,14 +143,18 @@ requests, and the update ships with the next release.
 The `fragments` job of the `changes` workflow enforces these rules. It runs
 `python -m release_tools check-pr` from `tools/release`, which judges the pull request and prints
 one line that names the rule that passed, or one line for each error. Every entry of `changes/` must
-be a fragment with a body. `CHANGELOG.md` changes only on a `release/` branch of this repository,
-and such a branch skips the shipped-path rule. A pull request from a fork never counts as a
-`release/` branch.
+be a fragment with a body, and each relative link target in a fragment, its `#anchor` left out, must
+name a file or directory that the pull request's head holds. `CHANGELOG.md` changes only on a
+`release/` branch of this repository, and such a branch skips the shipped-path rule. A pull request
+from a fork never counts as a `release/` branch.
 
-A release pull request, from the branch `release/next`, writes the entry. To rebuild it from the
-fragments on `main`, run this from `tools/release` in a checkout of `release/next`:
+A release pull request, from the branch `release/next`, writes the entry. Release automation outside
+this repository opens and merges it. To rebuild it by hand from the fragments on `main`, run this
+from `tools/release` in a checkout of `release/next`. The fetch comes first, because the command
+reads `origin/main` and the local tags:
 
 ```sh
+git fetch origin
 git merge origin/main
 uv run python -m release_tools assemble --repo-root "$(git rev-parse --show-toplevel)" --from-ref origin/main
 ```
@@ -154,11 +162,13 @@ uv run python -m release_tools assemble --repo-root "$(git rev-parse --show-topl
 The command reads every input from `origin/main` and writes the result over the working tree. It
 deletes only the fragments that the working tree holds, so the merge must come first: a fragment
 that the merge did not bring in would stay on `main` and go into the next release again. Without the
-merge, the command refuses, names the ref to merge, and writes nothing. The command takes the
-version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and the next
-patch otherwise. It writes the entry into `CHANGELOG.md`, and lists the bullets in the order in
-which the fragments merged. It works below 1.0 only, so going to 1.0 is the operator's step. Merging
-the release pull request publishes the release through `.github/workflows/release.yml`, which
+merge, the command refuses, names the ref to merge, and writes nothing. The command counts up from
+the higher of the newest `vX.Y.Z` tag and the first `## X.Y.Z` heading of `CHANGELOG.md` on
+`origin/main`, so a release that merged but has not published yet is never assembled again or below.
+It takes the next minor when any fragment is `minor`, and the next patch otherwise. It writes the
+entry into `CHANGELOG.md`, and lists the bullets in the order in which the fragments merged. It
+works below 1.0 only, so going to 1.0 is the operator's step. Merging the release pull request
+publishes the release through `.github/workflows/release.yml`, which
 [Published images](docs/architecture.md#published-images) describes.
 
 ## Pins

@@ -182,6 +182,7 @@ def _plan_git(tags: str = "") -> FakeGit:
             PLAN_LOG: f"{TARGET}\n",
             ("cat-file", "blob", f"{TARGET}:CHANGELOG.md"): "## 0.9.0\n\n- Nine.\n",
             ("tag", "--list", "v0.9.0"): tags,
+            ("tag", "--list", "v*"): "v0.8.0\n",
         }
     )
 
@@ -280,18 +281,19 @@ def test_notes_prints_the_entry_with_links_at_the_tag(
     ("changelog", "message"),
     [
         (None, "{root}/CHANGELOG.md: "),
-        ("## 0.7.0\n\n- Old.\n", "CHANGELOG.md holds no ## 0.8.0 entry"),
+        (b"## 0.8.0\n\n- Caf\xe9.\n", "{root}/CHANGELOG.md: the file is not UTF-8"),
+        (b"## 0.7.0\n\n- Old.\n", "CHANGELOG.md holds no ## 0.8.0 entry"),
     ],
 )
 def test_notes_with_no_entry_to_print_is_one_line_and_exits_1(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
-    changelog: str | None,
+    changelog: bytes | None,
     message: str,
 ) -> None:
-    """A missing changelog or a version with no entry fails on one line."""
+    """A missing or non-UTF-8 changelog, or a version with no entry, is one line."""
     if changelog is not None:
-        (tmp_path / "CHANGELOG.md").write_text(changelog)
+        (tmp_path / "CHANGELOG.md").write_bytes(changelog)
 
     exit_code = _notes(tmp_path)
 

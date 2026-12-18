@@ -1,9 +1,11 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from release_tools.changelog import CHANGELOG
+from release_tools.changelog import CHANGELOG, relative_link_targets
+from release_tools.errors import ReleaseError
 from release_tools.fragments import (
     CHANGES_DIR,
+    Fragment,
     FragmentScan,
     is_fragment_path,
     read_fragments,
@@ -44,7 +46,34 @@ def check_pr(
     """Judge the pull request from base to head on branch, carrying labels."""
     changes = read_changes(git, base, head)
     scan = read_fragments(git, head)
-    return judge(changes, scan, branch, labels)
+    link_errors = broken_links(git, head, scan.fragments)
+    return judge(
+        changes, replace(scan, errors=scan.errors + link_errors), branch, labels
+    )
+
+
+def broken_links(git: Git, head: str, fragments: Sequence[Fragment]) -> tuple[str, ...]:
+    """Name each relative link target of fragments that head holds no path for.
+
+    A target's #anchor is not part of its path. The Markdown lint checks these
+    links only once a release writes them into CHANGELOG.md, so without this
+    check a broken target fails the release pull request, not its own.
+    """
+    return tuple(
+        f"{CHANGES_DIR}/{fragment.name}: the link {target} names no file or "
+        f"directory at {head}"
+        for fragment in fragments
+        for target in relative_link_targets(fragment.body)
+        if not _holds(git, head, target.partition("#")[0])
+    )
+
+
+def _holds(git: Git, head: str, path: str) -> bool:
+    try:
+        git("cat-file", "-e", f"{head}:{path}")
+    except ReleaseError:
+        return False
+    return True
 
 
 def read_changes(git: Git, base: str, head: str) -> tuple[Change, ...]:

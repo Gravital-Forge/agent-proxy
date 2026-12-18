@@ -4,6 +4,7 @@ from release_tools.changelog import (
     entry_body,
     first_version,
     insert_entry,
+    relative_link_targets,
     rewrite_links,
 )
 from release_tools.errors import ReleaseError
@@ -189,3 +190,17 @@ def test_an_angle_bracket_target_is_rewritten_inside_its_brackets(
 ) -> None:
     """The whole target between < and > moves to the tag, brackets kept."""
     assert rewrite_links(markdown, Version(0, 8, 0), URL) == rewritten
+
+
+def test_relative_link_targets_are_the_targets_rewrite_links_moves() -> None:
+    """Absolute targets and code spans give none; an angle target loses <>."""
+    markdown = (
+        "- [a](docs/a.md#part) and `[b](docs/b.md)` and [c](https://x.example/c)\n"
+        '  and [d](<docs/d e.md>) and [f](#here) and ![g](docs/g.png "G").\n'
+    )
+
+    assert relative_link_targets(markdown) == [
+        "docs/a.md#part",
+        "docs/d e.md",
+        "docs/g.png",
+    ]

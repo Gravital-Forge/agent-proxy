@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from release_tools.changelog import CHANGELOG, first_version
 from release_tools.errors import ReleaseError
 from release_tools.git import Git
-from release_tools.version import Version
+from release_tools.version import Version, tag_versions
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,8 @@ def publish_plan(git: Git, ref: str, releases: Collection[str]) -> Skip | Publis
 
     Raises:
         ReleaseError: no commit changed CHANGELOG.md, its changelog names no
-            version, or the version's tag exists with no release.
+            version, the version's tag exists with no release, or the version
+            is not above the newest vX.Y.Z tag.
     """
     target = git("log", "--first-parent", "-1", "--format=%H", ref, "--", CHANGELOG)
     target = target.strip()
@@ -45,5 +46,11 @@ def publish_plan(git: Git, ref: str, releases: Collection[str]) -> Skip | Publis
         raise ReleaseError(
             f"the tag {version.tag} exists with no release, "
             "so something other than the release workflow made it"
+        )
+    tagged = tag_versions(git)
+    if tagged and version <= max(tagged):
+        raise ReleaseError(
+            f"the version {version.tag} is not above the newest tag "
+            f"{max(tagged).tag}, so it would publish as the latest release"
         )
     return Publish(version, target)

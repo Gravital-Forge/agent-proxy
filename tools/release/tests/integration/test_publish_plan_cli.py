@@ -69,6 +69,26 @@ def test_a_tag_with_no_release_fails(
     )
 
 
+def test_a_version_below_the_newest_tag_fails(
+    repo: Repo, release_commit: str, tmp_path: Path
+) -> None:
+    """An entry under a newer tag would publish an older version as the latest."""
+    repo.tag("v0.9.0", release_commit)
+    repo.commit(
+        {
+            "CHANGELOG.md": "# Changelog\n\n## 0.8.1\n\n- Late.\n\n"
+            "## 0.9.0\n\n- Nine.\n\n## 0.8.0\n\n- Eight.\n"
+        }
+    )
+
+    assert _publish_plan(repo, tmp_path, "v0.8.0", "v0.9.0") == (
+        1,
+        "",
+        "the version v0.8.1 is not above the newest tag v0.9.0, "
+        "so it would publish as the latest release\n",
+    )
+
+
 def test_a_history_that_never_changed_the_changelog_fails(
     repo: Repo, tmp_path: Path
 ) -> None:

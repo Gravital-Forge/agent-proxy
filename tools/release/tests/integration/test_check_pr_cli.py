@@ -1,3 +1,4 @@
+import pytest
 from git_repo import Repo, release_tools
 
 
@@ -126,6 +127,43 @@ def test_a_release_branch_may_write_the_changelog_and_delete_fragments(
         0,
         "ok: a release/ branch, where only the fragment rules apply\n",
         "",
+    )
+
+
+LINKED = (
+    "- [app](core/app.py#L1), [core](core/), [readme](<./README.md>), "
+    "[web](https://x.example/y), and `[code](no/such.md)`.\n"
+)
+
+
+def test_fragment_links_that_resolve_at_head_pass(repo: Repo) -> None:
+    """A file with an anchor, a directory, and a ./ path each resolve."""
+    base = repo.head()
+    repo.branch("task/feature")
+    repo.commit({"core/app.py": "x = 7\n", "changes/feature.patch.md": LINKED})
+
+    assert _check_pr(repo, base, "task/feature") == (0, "ok: a fragment is added\n", "")
+
+
+@pytest.mark.parametrize("branch", ["task/feature", "release/next"])
+def test_a_fragment_link_that_does_not_resolve_at_head_fails(
+    repo: Repo, branch: str
+) -> None:
+    """A link to a path the head lacks fails on every branch, one line a target."""
+    base = repo.head()
+    repo.branch(branch)
+    repo.commit(
+        {
+            "core/app.py": "x = 8\n",
+            "changes/feature.patch.md": "- [a](docs/gone.md#x) and [b](core/app.py).\n",
+        }
+    )
+
+    assert _check_pr(repo, base, branch) == (
+        1,
+        "",
+        "changes/feature.patch.md: the link docs/gone.md#x names no file or "
+        f"directory at {repo.head()}\n",
     )
 
 

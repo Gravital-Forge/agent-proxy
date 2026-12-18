@@ -4,7 +4,13 @@ import pytest
 from fake_git import FakeGit
 
 from release_tools.errors import ReleaseError
-from release_tools.version import Version, newest_tag, next_version, parse_version
+from release_tools.version import (
+    Version,
+    newest_tag,
+    next_version,
+    parse_version,
+    tag_versions,
+)
 
 TAGS = ("tag", "--list", "v*")
 
@@ -74,7 +80,16 @@ def test_the_next_patch_counts_up_from_the_newest_patch() -> None:
 
 
 @pytest.mark.parametrize("newest", [Version(1, 0, 0), Version(2, 3, 4)])
-def test_a_newest_tag_at_1_0_or_above_is_refused(newest: Version) -> None:
+def test_a_newest_version_at_1_0_or_above_is_refused(newest: Version) -> None:
     """Going to 1.0 is the operator's step, so assemble stays below it."""
-    with pytest.raises(ReleaseError, match=f"^the newest tag v{newest} is at or"):
+    with pytest.raises(ReleaseError, match=f"^the newest version v{newest} is at or"):
         next_version(newest, ["patch"])
+
+
+def test_tag_versions_lists_each_version_tag_and_nothing_else() -> None:
+    """Tags that are not vX.Y.Z are left out, and no tag at all is no error."""
+    assert tag_versions(FakeGit({TAGS: "v0.9.0\nvnext\nv0.10.0\n"})) == [
+        Version(0, 9, 0),
+        Version(0, 10, 0),
+    ]
+    assert tag_versions(FakeGit({TAGS: ""})) == []

@@ -1,4 +1,4 @@
-from git_repo import Repo, release_tools
+from git_repo import ASCII_LOCALE, Repo, release_tools
 
 CHANGELOG = "# Changelog\n\n## 0.8.0\n\n- Eight.\n"
 
@@ -43,6 +43,31 @@ def test_a_name_reused_after_a_release_sorts_by_its_latest_add(repo: Repo) -> No
     assert repo.read("CHANGELOG.md").startswith(
         "# Changelog\n\n## 0.9.0\n\n- Y.\n- New X.\n\n## 0.8.0\n"
     )
+
+
+def test_a_merged_release_not_yet_tagged_is_the_base(repo: Repo) -> None:
+    """With 0.9.0 merged but untagged, a patch fragment assembles 0.9.1, not 0.8.1."""
+    _released(repo)
+    repo.commit(
+        {"CHANGELOG.md": "# Changelog\n\n## 0.9.0\n\n- Nine.\n\n## 0.8.0\n\n- Eight.\n"}
+    )
+    repo.commit({"changes/a.patch.md": "- A.\n"})
+
+    assert _assemble(repo) == (0, "assembled v0.9.1\n", "")
+    assert repo.read("CHANGELOG.md").startswith(
+        "# Changelog\n\n## 0.9.1\n\n- A.\n\n## 0.9.0\n"
+    )
+
+
+def test_a_non_ascii_fragment_assembles_under_an_ascii_locale(repo: Repo) -> None:
+    """The changelog is written as UTF-8, whatever the locale's encoding."""
+    _released(repo)
+    repo.commit({"changes/a.patch.md": "- Café → Straße.\n"})
+
+    assert release_tools(
+        "assemble", "--repo-root", str(repo.root), env=ASCII_LOCALE
+    ) == (0, "assembled v0.8.1\n", "")
+    assert "## 0.8.1\n\n- Café → Straße.\n" in repo.read("CHANGELOG.md")
 
 
 def test_no_fragment_is_nothing_to_release(repo: Repo) -> None:

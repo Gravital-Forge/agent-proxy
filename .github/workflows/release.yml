@@ -6,8 +6,10 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A pull request's CI on a branch named main also triggers this workflow, so
+# the group is per triggering event: such a run never displaces a pending push.
 concurrency:
-  group: release
+  group: release-${{ github.event.workflow_run.event }}
   cancel-in-progress: false
 defaults:
   run:

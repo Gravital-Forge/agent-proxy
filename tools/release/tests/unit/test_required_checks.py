@@ -1,0 +1,39 @@
+import json
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).parents[4]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+RULESET = REPO_ROOT / ".github" / "rulesets" / "required-checks.json"
+
+
+def _jobs(workflow: str) -> dict[str, dict[str, object]]:
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    return yaml.safe_load(text)["jobs"]
+
+
+def _check_names(workflow: str) -> set[str]:
+    """Each job's check name: its name key when it has one, else its job id."""
+    return {str(job.get("name", job_id)) for job_id, job in _jobs(workflow).items()}
+
+
+def test_the_gate_needs_every_other_ci_job() -> None:
+    """A job the gate does not need could fail while the required check passes."""
+    jobs = _jobs("ci.yml")
+
+    assert sorted(jobs["gate"]["needs"]) == sorted(set(jobs) - {"gate"})
+
+
+def test_every_required_check_is_a_job_of_ci_or_changes() -> None:
+    """A required context no job reports would hold every pull request forever."""
+    ruleset = json.loads(RULESET.read_text(encoding="utf-8"))
+    contexts = {
+        check["context"]
+        for rule in ruleset["rules"]
+        if rule["type"] == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]
+    }
+
+    assert contexts
+    assert contexts <= _check_names("ci.yml") | _check_names("changes.yml")
