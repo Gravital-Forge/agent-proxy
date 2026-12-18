@@ -1,4 +1,5 @@
 import http
+import http.client
 import io
 import urllib.error
 import urllib.request
@@ -12,6 +13,9 @@ from hcp_terraform_plugin.errors import ApiError, RefusalError
 BASE = "https://app.terraform.io/api/v2"
 TOKEN = "unit-token"
 LOG_URL = "https://archivist.terraform.io/v1/object/abc123"
+JSON_OUTPUT_PATH = "/plans/plan-1/json-output"
+JSON_OUTPUT_URL = f"{BASE}{JSON_OUTPUT_PATH}"
+DOWNLOAD_URL = "https://archivist.terraform.io/v1/object/SIGNED-PATH?sig=SIGNED-QUERY"
 NOT_FOUND = b'{"errors":[{"status":"404","title":"not found"}]}'
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
 
@@ -369,6 +373,221 @@ def test_get_log_names_a_request_that_got_no_answer(
         api.get_log(LOG_URL)
 
     assert str(raised.value) == "GET /v1/object/abc123 failed: <urlopen error refused>"
+
+
+def test_the_download_host_is_the_log_host() -> None:
+    """The plan JSON download host is the log host."""
+    assert api.DOWNLOAD_HOST == api.LOG_HOST
+
+
+def test_get_redirect_returns_the_location_of_a_307(transport: FakeTransport) -> None:
+    """A 307 answer gives its Location, and the redirect is not followed."""
+    transport.answers[JSON_OUTPUT_URL] = (307, {"Location": DOWNLOAD_URL}, b"")
+    transport.answers[DOWNLOAD_URL] = (200, {}, b"{}")
+
+    assert api.get_redirect(JSON_OUTPUT_PATH) == DOWNLOAD_URL
+    assert [request.full_url for request in transport.seen] == [JSON_OUTPUT_URL]
+
+
+def test_get_redirect_sends_one_get_with_exactly_the_token_headers(
+    transport: FakeTransport,
+) -> None:
+    """The request is one GET carrying the token, Accept, and User-Agent headers."""
+    transport.answers[JSON_OUTPUT_URL] = (307, {"Location": DOWNLOAD_URL}, b"")
+
+    api.get_redirect(JSON_OUTPUT_PATH)
+
+    [request] = transport.seen
+    assert request.get_method() == "GET"
+    assert request.timeout == 30
+    assert request.headers == {
+        "Authorization": f"Bearer {TOKEN}",
+        "Accept": "application/vnd.api+json",
+        "User-agent": "agent-proxy-hcp-terraform-plugin",
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "reason"),
+    [
+        (204, {}, b"", f"GET {JSON_OUTPUT_PATH} answered 204, not a redirect"),
+        (200, {}, b"{}", f"GET {JSON_OUTPUT_PATH} answered 200, not a redirect"),
+        (307, {}, b"", f"GET {JSON_OUTPUT_PATH} answered 307 with no Location"),
+        (403, {}, b"forbidden", f"GET {JSON_OUTPUT_PATH} answered 403: forbidden"),
+    ],
+)
+def test_get_redirect_names_an_answer_that_is_no_redirect(
+    transport: FakeTransport,
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    reason: str,
+) -> None:
+    """A 2xx, a 3xx with no Location, or a failed answer gives a reason and status."""
+    transport.answers[JSON_OUTPUT_URL] = (status, headers, body)
+
+    with pytest.raises(ApiError) as raised:
+        api.get_redirect(JSON_OUTPUT_PATH)
+
+    assert str(raised.value) == reason
+    assert raised.value.status == status
+
+
+def test_get_redirect_names_a_request_that_got_no_answer(
+    transport: FakeTransport,
+) -> None:
+    """A transport failure fails with the URL error's text and no status."""
+    transport.failure = urllib.error.URLError("refused")
+
+    with pytest.raises(ApiError) as raised:
+        api.get_redirect(JSON_OUTPUT_PATH)
+
+    assert str(raised.value) == (
+        f"GET {JSON_OUTPUT_PATH} failed: <urlopen error refused>"
+    )
+    assert raised.value.status is None
+
+
+def test_get_redirect_names_a_failed_answer_whose_body_never_arrives(
+    transport: FakeTransport,
+) -> None:
+    """A failed answer's body read that times out fails as no answer."""
+    transport.answers[JSON_OUTPUT_URL] = (500, {}, StalledBody())
+
+    with pytest.raises(ApiError) as raised:
+        api.get_redirect(JSON_OUTPUT_PATH)
+
+    assert str(raised.value) == f"GET {JSON_OUTPUT_PATH} failed: timed out"
+
+
+def test_get_redirect_refuses_without_a_token_before_any_request(
+    transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing TFE_TOKEN is refused before the request goes out."""
+    monkeypatch.delenv("TFE_TOKEN")
+
+    with pytest.raises(RefusalError, match=r"^TFE_TOKEN is not set$"):
+        api.get_redirect(JSON_OUTPUT_PATH)
+
+    assert transport.seen == []
+
+
+def test_get_download_returns_the_body(transport: FakeTransport) -> None:
+    """A 2xx download answer gives its body as bytes."""
+    transport.answers[DOWNLOAD_URL] = (200, {}, b'{"resource_changes": []}')
+
+    assert api.get_download(DOWNLOAD_URL) == b'{"resource_changes": []}'
+
+
+def test_get_download_sends_one_get_with_only_the_user_agent(
+    transport: FakeTransport,
+) -> None:
+    """The download is one GET that carries no token."""
+    transport.answers[DOWNLOAD_URL] = (200, {}, b"{}")
+
+    api.get_download(DOWNLOAD_URL)
+
+    [request] = transport.seen
+    assert request.get_method() == "GET"
+    assert request.full_url == DOWNLOAD_URL
+    assert request.timeout == 30
+    assert request.headers == {"User-agent": "agent-proxy-hcp-terraform-plugin"}
+    assert TOKEN not in str(request.header_items())
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        (
+            "http://archivist.terraform.io/v1/object/SIGNED-PATH?sig=SIGNED-QUERY",
+            "http://archivist.terraform.io",
+        ),
+        (
+            "https://evil.example/v1/object/SIGNED-PATH?sig=SIGNED-QUERY",
+            "https://evil.example",
+        ),
+        (
+            "https://SIGNED-USER@archivist.terraform.io/v1/object/SIGNED-PATH",
+            "https://archivist.terraform.io",
+        ),
+        (
+            "https://archivist.terraform.io:8443/v1/object/SIGNED-PATH?sig=SIGNED-QUERY",
+            "https://archivist.terraform.io",
+        ),
+        ("file:///SIGNED-PATH", "file://"),
+        ("", "://"),
+    ],
+)
+def test_get_download_refuses_a_url_off_the_download_host_before_any_request(
+    transport: FakeTransport, url: str, shown: str
+) -> None:
+    """A URL not https on the download host is refused, naming its host alone."""
+    with pytest.raises(RefusalError) as refused:
+        api.get_download(url)
+
+    assert str(refused.value) == (
+        f"the plan JSON download URL is {shown}, not https on archivist.terraform.io"
+    )
+    assert "SIGNED" not in str(refused.value)
+    assert "8443" not in str(refused.value)
+    assert transport.seen == []
+
+
+def test_get_download_refuses_a_url_that_does_not_parse(
+    transport: FakeTransport,
+) -> None:
+    """A URL urlsplit cannot parse is refused without quoting it."""
+    with pytest.raises(RefusalError) as refused:
+        api.get_download("https://[SIGNED/v1/object")
+
+    assert str(refused.value) == "the plan JSON download URL does not parse"
+    assert transport.seen == []
+
+
+def test_get_download_names_only_the_status_of_a_failed_answer(
+    transport: FakeTransport,
+) -> None:
+    """A failed download names its status, and neither its path nor its body."""
+    transport.answers[DOWNLOAD_URL] = (404, {}, b"SIGNED-BODY")
+
+    with pytest.raises(ApiError) as raised:
+        api.get_download(DOWNLOAD_URL)
+
+    assert str(raised.value) == "the plan JSON download answered 404"
+    assert raised.value.status == 404
+
+
+def test_get_download_names_only_the_class_of_a_transport_failure(
+    transport: FakeTransport,
+) -> None:
+    """A download that got no answer names the failure's class alone."""
+    transport.failure = urllib.error.URLError(f"refused {DOWNLOAD_URL}")
+
+    with pytest.raises(ApiError) as raised:
+        api.get_download(DOWNLOAD_URL)
+
+    assert str(raised.value) == "the plan JSON download failed: URLError"
+    assert raised.value.status is None
+
+
+def test_get_download_hides_the_signed_url_that_http_client_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """http.client's InvalidURL quotes the request target; the reason does not."""
+
+    def refuse(_connection: http.client.HTTPSConnection) -> None:
+        raise OSError("no network")
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", refuse)
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(ApiError) as raised:
+        api.get_download(
+            "https://archivist.terraform.io/v1/object/SIGNED PATH?sig=SIGNED-QUERY"
+        )
+
+    assert str(raised.value) == "the plan JSON download failed: InvalidURL"
 
 
 @pytest.mark.parametrize(
