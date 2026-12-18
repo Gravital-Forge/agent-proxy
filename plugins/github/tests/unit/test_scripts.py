@@ -1209,6 +1209,13 @@ def test_pr_merge_sends_the_grants_method_stripped(
         (31, "a" * 40, f"pull request 31 has the head {SHA}, not head_sha"),
         (38, SHA, "pull request 38 printed no head to check"),
         (39, SHA, "pull request 39 is closed, not open"),
+        (40, SHA, "pull request 40 comes from another repository"),
+        (
+            41,
+            SHA,
+            "pull request 41 has the head branch 'task/x', "
+            "which GITHUB_MERGE_HEAD_PREFIXES does not cover",
+        ),
     ],
     ids=[
         "unlisted-branch",
@@ -1219,6 +1226,8 @@ def test_pr_merge_sends_the_grants_method_stripped(
         "head-sha-not-read",
         "not-json",
         "state-checked-first",
+        "repository-checked-before-branch",
+        "branch-checked-before-head",
     ],
 )
 def test_pr_merge_refuses_a_pull_request_after_the_read_alone(

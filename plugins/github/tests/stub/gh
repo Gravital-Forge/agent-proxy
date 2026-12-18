@@ -55,6 +55,10 @@ ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
                 head_sha="f" * 40,
                 head_repo="f/n",
             ),
+            _pull_request_read(
+                40, head_ref="task/x", head_sha="f" * 40, head_repo="f/n"
+            ),
+            _pull_request_read(41, head_ref="task/x", head_sha="f" * 40),
         ]
     ),
     ("api", "--jq", PR_HEAD_JQ, "repos/o/n/pulls/37"): (1, "", "HTTP 404: Not Found\n"),
