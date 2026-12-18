@@ -118,10 +118,10 @@ default is 300. It polls the run until its status is final or `wait_seconds` run
   `5 polls of run '<run_id>' failed in a row; the last: <reason>`. When the wait runs out before the
   fifth failure, the call returns the last status with exit code 0.
 
-Each call holds a cage for up to `wait_seconds`, and that cage counts against the instance's
-`max_cages`, as [Top-level fields](../../docs/reference.md#top-level-fields) gives. A few waits at
-one time can take a large share of the cages. So keep `wait_seconds` modest, and call again to keep
-waiting.
+Each call holds a cage for up to `wait_seconds` and the poll after it, and that cage counts against
+the instance's `max_cages`, as [Top-level fields](../../docs/reference.md#top-level-fields) gives. A
+few waits at one time can take a large share of the cages. So keep `wait_seconds` modest, and call
+again to keep waiting.
 
 ### What an action returns
 

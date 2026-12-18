@@ -193,13 +193,17 @@ README.
     token can read a plan's JSON, on the download host the plugin allows.
 
     Store a real HCP Terraform API token as the credential `hcp-terraform-token`, as
-    [The first start](deployment.md#the-first-start) stores each credential. Take two workspaces the
-    token can read, `<listed>` and `<unlisted>`, each as `organization/name`, and one run of each
-    whose plan has finished, `<listed run>` and `<unlisted run>`. Pick `<listed run>` from the
-    workspace's 20 newest runs. Give `hcp-terraform.run_list`, `hcp-terraform.plan_log`,
-    `hcp-terraform.plan_summary`, and `hcp-terraform.run_wait` grants shaped like those in
-    `examples/instance.yaml`, with `HCP_TERRAFORM_WORKSPACES: "<listed>"`. Put the config in force
-    as [Changing the config](deployment.md#changing-the-config) gives.
+    [The first start](deployment.md#the-first-start) stores each credential. Use a user or team
+    token with admin access to `<listed>`, the token that the hcp-terraform plugin's
+    [`plan_summary`](../plugins/hcp-terraform/README.md#plan_summary) needs to read a plan's JSON.
+    Take two workspaces the token can read, `<listed>` and `<unlisted>`, each as
+    `organization/name`, and one run of each whose plan has finished, `<listed run>` and
+    `<unlisted run>`. Pick `<listed run>` from the workspace's 20 newest runs, with a status that
+    the plugin's [`run_wait`](../plugins/hcp-terraform/README.md#run_wait) gives as final. Give
+    `hcp-terraform.run_list`, `hcp-terraform.plan_log`, `hcp-terraform.plan_summary`, and
+    `hcp-terraform.run_wait` grants shaped like those in `examples/instance.yaml`, with
+    `HCP_TERRAFORM_WORKSPACES: "<listed>"`. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
 
     1. Through the agent's MCP client, call `hcp-terraform_run_list` with `organization` and
        `workspace` set to those of `<listed>`, and `limit` set to 20. The result's `exit_code` is 0,
