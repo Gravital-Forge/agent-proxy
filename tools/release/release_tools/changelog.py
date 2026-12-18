@@ -1,0 +1,81 @@
+import re
+from collections.abc import Sequence
+
+from release_tools.errors import ReleaseError
+from release_tools.version import VERSION, Version, parse_version
+
+CHANGELOG = "CHANGELOG.md"
+HEADING_PREFIX = "## "
+INLINE_LINK_TARGET = re.compile(r"(?<=\]\()[^)\s]+")
+ABSOLUTE_PREFIXES = ("http://", "https://", "mailto:", "#", "/")
+
+
+def _heading(version: Version) -> str:
+    return f"{HEADING_PREFIX}{version}"
+
+
+def insert_entry(text: str, version: Version, bodies: Sequence[str]) -> str:
+    """Return text with version's entry before its first level 2 heading.
+
+    The entry is the heading, a blank line, the bodies joined by one newline,
+    and a blank line. With no level 2 heading, the entry ends the text.
+
+    Raises:
+        ReleaseError: text already holds the version's heading.
+    """
+    lines = text.splitlines(keepends=True)
+    heading = _heading(version)
+    if any(line.rstrip("\n") == heading for line in lines):
+        raise ReleaseError(f"{CHANGELOG} already holds {heading}")
+    entry = f"{heading}\n\n" + "\n".join(bodies) + "\n"
+    for index, line in enumerate(lines):
+        if line.startswith(HEADING_PREFIX):
+            return "".join(lines[:index]) + entry + "\n" + "".join(lines[index:])
+    return text.rstrip("\n") + "\n\n" + entry
+
+
+def first_version(text: str) -> Version:
+    """Return the version the first ## X.Y.Z heading of text names.
+
+    Raises:
+        ReleaseError: no heading names a version.
+    """
+    for line in text.splitlines():
+        name = line.removeprefix(HEADING_PREFIX)
+        if line.startswith(HEADING_PREFIX) and VERSION.match(name):
+            return parse_version(name)
+    raise ReleaseError(f"{CHANGELOG} holds no {HEADING_PREFIX}X.Y.Z heading")
+
+
+def entry_body(text: str, version: Version) -> str:
+    """Return the stripped lines between version's heading and the next one.
+
+    Raises:
+        ReleaseError: text holds no entry for version.
+    """
+    lines = text.splitlines()
+    heading = _heading(version)
+    if heading not in lines:
+        raise ReleaseError(f"{CHANGELOG} holds no {heading} entry")
+    start = lines.index(heading) + 1
+    end = next(
+        (
+            index
+            for index in range(start, len(lines))
+            if lines[index].startswith(HEADING_PREFIX)
+        ),
+        len(lines),
+    )
+    return "\n".join(lines[start:end]).strip()
+
+
+def rewrite_links(markdown: str, version: Version, repo_url: str) -> str:
+    """Point every relative inline link target of markdown at the vX.Y.Z tree."""
+
+    def rewrite(match: re.Match[str]) -> str:
+        target = match[0]
+        if target.startswith(ABSOLUTE_PREFIXES):
+            return target
+        return f"{repo_url}/blob/{version.tag}/{target}"
+
+    return INLINE_LINK_TARGET.sub(rewrite, markdown)
