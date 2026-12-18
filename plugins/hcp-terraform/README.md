@@ -218,8 +218,8 @@ calls fail it: a `run_id`, `organization`, or `workspace` in another form, a `li
   refuses any other, and then fetches it with no `Authorization` header. The download may follow a
   redirect.
 - The `Location` is a signed URL that HCP Terraform issues for a short time. It is a credential to a
-  document that can hold the plan's values, secrets among them. So no result or reason quotes the URL,
-  its path, or the download's body.
+  document that can hold the plan's values, secrets among them. So no result or reason quotes the
+  URL, its path, or the download's body.
 - A log comes from the plan's or the apply's `log-read-url`, a signed URL on
   `archivist.terraform.io`. The log request carries no `Authorization` header, and may follow a
   redirect. The plugin sends it only when the URL's scheme is `https` and its host is exactly
