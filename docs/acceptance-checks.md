@@ -513,3 +513,40 @@ README.
        `markdown_truncated` is `true`.
 
     The check passes when each result is as given.
+
+20. **Merges with a real credential.** This check shows that, with a real credential, the github
+    plugin's `pr_merge` merges a pull request from a `release/` branch at the head commit the caller
+    names, under a grant whose `GITHUB_MERGE_HEAD_PREFIXES` is `release/`, and refuses a stale head
+    commit and an uncovered branch under the same grant. It confirms that a token's GitHub App, as a
+    bypass actor in `pull_request` mode, merges through the REST endpoint with no approval, as the
+    github plugin's [Merges](../plugins/github/README.md#merges) gives.
+
+    Take a repository, `<repo>` below, as `owner/name`, and a GitHub App installed on it with
+    Contents and Pull requests "Read and write". Store a token of that App as `github-token`. Give
+    the repository's `main` a ruleset that requires one approving review and names the App as a
+    bypass actor in `pull_request` mode. Give a `github.pr_merge` grant shaped like the one in the
+    plugin's [A grant](../plugins/github/README.md#a-grant), with `GITHUB_REPOS: "<repo>"`,
+    `GITHUB_MERGE_HEAD_PREFIXES: "release/"`, and `GITHUB_MERGE_METHOD` set to a method the
+    repository allows. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
+
+    1. Open a pull request into `main` from the branch `release/check`, with no approval. Through
+       the agent's MCP client, call `github_pr_merge` with `repo` set to `<repo>`, `pr_number` set
+       to the pull request, and `head_sha` set to the branch's current head. The result's
+       `exit_code` is 0, and the pull request shows merged.
+    2. Open a second pull request into `main` from the branch `release/check-2`. Note its head, push
+       one more commit to the branch, and call `github_pr_merge` with `head_sha` set to the head you
+       noted. The result's `exit_code` is 2, and its `stderr` holds:
+
+       ```text
+       github plugin refused: pull request <number> has the head <new head>, not head_sha
+       ```
+
+    3. Open a pull request into `main` from the branch `task/check`, and call `github_pr_merge` with
+       its current head. The result's `exit_code` is 2, and its `stderr` holds:
+
+       ```text
+       github plugin refused: pull request <number> has the head branch 'task/check', which GITHUB_MERGE_HEAD_PREFIXES does not cover
+       ```
+
+    The check passes when each result is as given.
