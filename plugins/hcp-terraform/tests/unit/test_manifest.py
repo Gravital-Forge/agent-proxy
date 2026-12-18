@@ -6,7 +6,7 @@ import pytest
 from agent_proxy.config import EnvMount
 from agent_proxy.plugins import Manifest, ScriptAction, parse_manifest
 from agent_proxy.runner import InputError, validate_input
-from hcp_terraform_plugin import actions
+from hcp_terraform_plugin import actions, api
 
 PLUGIN_DIR = Path(__file__).parents[2]
 MANIFEST_PATH = PLUGIN_DIR / "manifest.json"
@@ -15,9 +15,15 @@ GITHUB_DOCKERFILE_PATH = PLUGIN_DIR.parent / "github" / "Dockerfile"
 LINKED_ACTIONS = re.compile(r"for action in ([^;]+); do")
 TFE_TOKEN = (EnvMount(env="TFE_TOKEN"),)
 TIMEOUT = timedelta(minutes=2)
+# An action whose timeout is not TIMEOUT, and its own.
+TIMEOUTS = {"run_wait": timedelta(minutes=10)}
 NAME_PROPERTY = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"}
 RUN_ID_PROPERTY = {"type": "string", "pattern": "^run-[A-Za-z0-9]+$"}
 LIMIT_PROPERTY = {"type": "integer", "minimum": 1, "maximum": 100}
+WAIT_SECONDS_PROPERTY = {"type": "integer", "minimum": 1, "maximum": 540}
+# What a run_wait call may spend past its wait: one last poll's timeout, and 30
+# seconds for the cage to start and stop.
+RUN_WAIT_MARGIN = timedelta(seconds=api.TIMEOUT_SECONDS + 30)
 OBJECTS = {"type": "array", "items": {"type": "object"}}
 # Each action's input properties, and the properties it requires.
 INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
@@ -34,6 +40,10 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
     "plan_log": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
     "apply_log": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
     "plan_summary": ({"run_id": RUN_ID_PROPERTY}, {"run_id"}),
+    "run_wait": (
+        {"run_id": RUN_ID_PROPERTY, "wait_seconds": WAIT_SECONDS_PROPERTY},
+        {"run_id"},
+    ),
 }
 # Each action's data member on success, and that member's schema.
 DATA_MEMBERS: dict[str, tuple[str, dict[str, object]]] = {
@@ -43,6 +53,7 @@ DATA_MEMBERS: dict[str, tuple[str, dict[str, object]]] = {
     "plan_log": ("log", {"type": "string"}),
     "apply_log": ("log", {"type": "string"}),
     "plan_summary": ("summary", {"type": "object"}),
+    "run_wait": ("run", {"type": "object"}),
 }
 
 
@@ -90,7 +101,7 @@ def test_manifest_declares_the_actions_modules_reads(manifest: Manifest) -> None
 
 @pytest.mark.parametrize("name", sorted(DATA_MEMBERS))
 def test_script_action_runs_its_executable(manifest: Manifest, name: str) -> None:
-    """Each action runs /plugin/bin/<name> with TFE_TOKEN, 2m, and its schema."""
+    """Each action runs /plugin/bin/<name> with TFE_TOKEN, its timeout and schema."""
     action = manifest.actions[name]
 
     assert isinstance(action, ScriptAction)
@@ -102,8 +113,32 @@ def test_script_action_runs_its_executable(manifest: Manifest, name: str) -> Non
     ) == (
         f"/plugin/bin/{name}",
         TFE_TOKEN,
-        TIMEOUT,
+        TIMEOUTS.get(name, TIMEOUT),
         _output_schema(*DATA_MEMBERS[name]),
+    )
+
+
+def test_run_wait_timeout_outlasts_its_longest_wait(manifest: Manifest) -> None:
+    """The longest wait_seconds and one last poll's timeout fit in the timeout."""
+    action = manifest.actions["run_wait"]
+    assert isinstance(action, ScriptAction)
+    wait_seconds = _properties(action)["wait_seconds"]
+    maximum = wait_seconds["maximum"]
+    assert isinstance(maximum, int)
+
+    assert timedelta(seconds=maximum) + RUN_WAIT_MARGIN <= action.timeout
+
+
+def test_run_wait_default_wait_is_inside_its_schema(manifest: Manifest) -> None:
+    """actions.DEFAULT_WAIT_SECONDS is a wait_seconds the schema accepts."""
+    action = manifest.actions["run_wait"]
+    assert isinstance(action, ScriptAction)
+    wait_seconds = _properties(action)["wait_seconds"]
+
+    assert (
+        wait_seconds["minimum"]
+        <= actions.DEFAULT_WAIT_SECONDS
+        <= wait_seconds["maximum"]
     )
 
 
@@ -145,6 +180,11 @@ def test_every_action_refuses_an_unknown_member(manifest: Manifest) -> None:
         ("apply_log", {}),
         ("plan_summary", {"run_id": "plan-1"}),
         ("plan_summary", {"run_id": "run-1", "wait_seconds": 1}),
+        ("run_wait", {"wait_seconds": 30}),
+        ("run_wait", {"run_id": "run-1", "wait_seconds": 0}),
+        ("run_wait", {"run_id": "run-1", "wait_seconds": 541}),
+        ("run_wait", {"run_id": "run-1", "wait_seconds": "30"}),
+        ("run_wait", {"run_id": "run-1", "limit": 1}),
     ],
 )
 def test_action_refuses_an_input_outside_its_schema(
@@ -166,12 +206,15 @@ def test_action_refuses_an_input_outside_its_schema(
         ("plan_log", {"run_id": "run-1"}),
         ("apply_log", {"run_id": "run-1"}),
         ("plan_summary", {"run_id": "run-1"}),
+        ("run_wait", {"run_id": "run-1"}),
+        ("run_wait", {"run_id": "run-1", "wait_seconds": 1}),
+        ("run_wait", {"run_id": "run-1", "wait_seconds": 540}),
     ],
 )
 def test_action_accepts_an_input_inside_its_schema(
     manifest: Manifest, name: str, arguments: dict[str, object]
 ) -> None:
-    """Names, run IDs, and limits from 1 to 100 pass."""
+    """Names, run IDs, limits from 1 to 100, and waits from 1 to 540 pass."""
     validate_input(manifest.actions[name], arguments)
 
 

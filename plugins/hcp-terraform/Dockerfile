@@ -5,6 +5,6 @@ COPY describe /usr/local/bin/describe
 COPY scripts/hcp_terraform_plugin /plugin/hcp_terraform_plugin
 COPY scripts/entry /plugin/entry
 RUN mkdir /plugin/bin \
-    && for action in workspace_list run_list run_view plan_log apply_log plan_summary; do \
+    && for action in workspace_list run_list run_view plan_log apply_log plan_summary run_wait; do \
         ln -s /plugin/entry "/plugin/bin/$action"; \
     done

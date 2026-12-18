@@ -1,6 +1,7 @@
 import http.client
 import json
 from collections.abc import Mapping
+from datetime import UTC, datetime
 
 import pytest
 from hcp_terraform_plugin import actions, api
@@ -28,8 +29,9 @@ VALID_INPUTS: dict[str, dict[str, object]] = {
     "plan_log": {"run_id": "run-1"},
     "apply_log": {"run_id": "run-1"},
     "plan_summary": {"run_id": "run-1"},
+    "run_wait": {"run_id": "run-1"},
 }
-RUN_ACTIONS = ["run_view", "plan_log", "apply_log", "plan_summary"]
+RUN_ACTIONS = ["run_view", "plan_log", "apply_log", "plan_summary", "run_wait"]
 SECRET = "secret-token"
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
 JSON_OUTPUT_PATH = "/plans/plan-1/json-output"
@@ -44,6 +46,8 @@ PLAN_COUNTS = {
     "resource_destructions": 0,
     "has_changes": True,
 }
+WALL_START = datetime(2026, 12, 18, 10, 0, tzinfo=UTC).timestamp()
+BLIP = ApiError("GET /runs/run-1 answered 502: down", status=502)
 
 Query = tuple[tuple[str, str], ...]
 
@@ -52,8 +56,9 @@ class FakeApi:
     """Stands in for the api module's GETs, and records each request."""
 
     def __init__(self) -> None:
-        """Start with no answers, logs, redirects, downloads, or requests."""
+        """Start with no answers, queues, logs, redirects, downloads, or requests."""
         self.answers: dict[tuple[str, Query], dict[str, object] | ApiError] = {}
+        self.queues: dict[str, list[dict[str, object] | ApiError]] = {}
         self.logs: dict[str, str | RefusalError] = {}
         self.redirects: dict[str, str | ApiError] = {}
         self.downloads: dict[str, bytes | ApiError | RefusalError] = {}
@@ -68,14 +73,26 @@ class FakeApi:
         """Answer GET path with query by body: a JSON object, or an error to raise."""
         self.answers[(path, _key(query))] = body
 
+    def queue(self, path: str, *bodies: dict[str, object] | ApiError) -> None:
+        """Answer each GET path with no query by the next of bodies, in order."""
+        self.queues[path] = list(bodies)
+
     def get_json(
         self, path: str, query: Mapping[str, str] | None = None
     ) -> dict[str, object]:
-        """Record path, then return or raise its answer, or fail with a 404."""
+        """Record path, then return or raise its answer, or fail with a 404.
+
+        A queued answer comes before a fixed one, and each is given once.
+        """
         self.requests.append(path)
-        body = self.answers.get(
-            (path, _key(query)), ApiError(f"GET {path} answered 404: no", status=404)
-        )
+        queued = self.queues.get(path) if query is None else None
+        if queued:
+            body = queued.pop(0)
+        else:
+            body = self.answers.get(
+                (path, _key(query)),
+                ApiError(f"GET {path} answered 404: no", status=404),
+            )
         if isinstance(body, ApiError):
             raise body
         return body
@@ -120,7 +137,11 @@ def _run(
     plan_id: str | None = "plan-1",
     apply_id: str | None = "apply-1",
     version_id: str | None = "cv-1",
+    status: str | None = "applied",
 ) -> dict[str, object]:
+    attributes: dict[str, object] = {"status-timestamps": TIMESTAMPS}
+    if status is not None:
+        attributes["status"] = status
     relationships: dict[str, object] = {"workspace": _ref("workspaces", workspace_id)}
     if plan_id is not None:
         relationships["plan"] = _ref("plans", plan_id)
@@ -134,7 +155,7 @@ def _run(
         "data": {
             "id": run_id,
             "type": "runs",
-            "attributes": {"status": "applied", "status-timestamps": TIMESTAMPS},
+            "attributes": attributes,
             "relationships": relationships,
         }
     }
@@ -918,3 +939,225 @@ def test_plan_summary_returns_no_value_from_the_plan_json(fake: FakeApi) -> None
         {"address": "aws_db_instance.main", "actions": ["update"]}
     ]
     assert PLAN_SECRET not in json.dumps(result)
+
+
+class FakeClock:
+    """Stands in for the actions module's clock: time passes only in sleep."""
+
+    def __init__(self) -> None:
+        """Start at zero seconds, with no sleeps."""
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        """Return the seconds passed."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Record seconds, then pass them."""
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def time(self) -> float:
+        """Return the wall clock, WALL_START plus the seconds passed."""
+        return WALL_START + self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """Put a FakeClock in place of the actions module's clock and sleep."""
+    fake_clock = FakeClock()
+    monkeypatch.setattr(actions, "monotonic", fake_clock.monotonic)
+    monkeypatch.setattr(actions, "sleep", fake_clock.sleep)
+    monkeypatch.setattr(actions, "time", fake_clock.time)
+    return fake_clock
+
+
+def _serve_run_polls(fake: FakeApi, *polls: str | dict[str, object] | ApiError) -> None:
+    """Answer each read of run-1 by the next poll: a status, a body, or an error."""
+    fake.answer("/workspaces/ws-listed", _workspace())
+    fake.queue(
+        "/runs/run-1",
+        *(_run(status=poll) if isinstance(poll, str) else poll for poll in polls),
+    )
+
+
+def _seen(status: str, clock_time: str) -> dict[str, object]:
+    return {"status": status, "seen_at": f"2026-12-18T{clock_time}Z"}
+
+
+def _waited(
+    status: str, changes: list[dict[str, object]], succeeded: bool | None = None
+) -> dict[str, object]:
+    return _success(
+        run={
+            "id": "run-1",
+            "status": status,
+            "final": succeeded is not None,
+            "succeeded": succeeded,
+            "changes": changes,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "succeeded"),
+    [
+        ("applied", True),
+        ("planned_and_finished", True),
+        ("planned_and_saved", True),
+        ("errored", False),
+        ("discarded", False),
+        ("canceled", False),
+        ("force_canceled", False),
+        ("policy_soft_failed", False),
+    ],
+)
+def test_run_wait_ends_at_the_first_poll_on_a_final_status(
+    fake: FakeApi, clock: FakeClock, status: str, succeeded: bool
+) -> None:
+    """A final status at the first poll returns at once, with whether it succeeded."""
+    _serve_run_polls(fake, status)
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _waited(
+        status, [_seen(status, "10:00:00")], succeeded
+    )
+    assert clock.sleeps == []
+    assert fake.requests == ["/runs/run-1", "/workspaces/ws-listed"]
+
+
+def test_run_wait_records_each_status_change_until_a_final_status(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """Each new status is recorded with its time; a repeated status is not."""
+    _serve_run_polls(fake, "plan_queued", "planning", "planning", "applying", "applied")
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _waited(
+        "applied",
+        [
+            _seen("plan_queued", "10:00:00"),
+            _seen("planning", "10:00:15"),
+            _seen("applying", "10:00:45"),
+            _seen("applied", "10:01:00"),
+        ],
+        succeeded=True,
+    )
+    assert clock.sleeps == [15, 15, 15, 15]
+    assert (
+        fake.requests == ["/runs/run-1", "/workspaces/ws-listed"] + ["/runs/run-1"] * 4
+    )
+
+
+def test_run_wait_that_runs_out_polls_once_at_the_deadline(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """The last sleep ends at the deadline, one poll follows, and nothing is final."""
+    _serve_run_polls(fake, "planning", "planning", "planning", "planning", "applied")
+
+    assert _call("run_wait", {"run_id": "run-1", "wait_seconds": 40}) == _waited(
+        "planning", [_seen("planning", "10:00:00")]
+    )
+    assert clock.sleeps == [15, 15, 10]
+    assert fake.queues["/runs/run-1"] == [_run(status="applied")]
+
+
+def test_run_wait_waits_300_seconds_by_default(fake: FakeApi, clock: FakeClock) -> None:
+    """With no wait_seconds, the wait runs out after 300 seconds."""
+    _serve_run_polls(fake, *["planning"] * 21)
+
+    result = _call("run_wait", {"run_id": "run-1"})
+
+    assert result == _waited("planning", [_seen("planning", "10:00:00")])
+    assert clock.sleeps == [15] * 20
+
+
+def test_run_wait_goes_on_through_four_failures_in_a_row(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """A successful poll resets the count, so two runs of four failures pass."""
+    _serve_run_polls(
+        fake, "planning", *[BLIP] * 4, "applying", *[BLIP] * 4, "applying", "applied"
+    )
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _waited(
+        "applied",
+        [
+            _seen("planning", "10:00:00"),
+            _seen("applying", "10:01:15"),
+            _seen("applied", "10:02:45"),
+        ],
+        succeeded=True,
+    )
+
+
+def test_run_wait_fails_on_the_fifth_failure_in_a_row(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """Five failed polls in a row are exit code 1, naming the count and the last."""
+    last = ApiError("GET /runs/run-1 answered 503: unavailable", status=503)
+    _serve_run_polls(fake, "planning", *[BLIP] * 4, last, "applied")
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _failure(
+        "5 polls of run 'run-1' failed in a row; the last: "
+        "GET /runs/run-1 answered 503: unavailable\n"
+    )
+    assert clock.sleeps == [15] * 5
+
+
+def test_run_wait_counts_a_poll_with_no_status_as_a_failure(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """A later answer with no status is a failed poll, and keeps the last status."""
+    _serve_run_polls(fake, "planning", *[_run(status=None)] * 5)
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _failure(
+        "5 polls of run 'run-1' failed in a row; the last: "
+        "GET /runs/run-1 answered no status\n"
+    )
+
+
+def test_run_wait_returns_the_last_status_when_failures_outlast_the_deadline(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """Fewer than five failures up to the deadline are exit code 0, not final."""
+    _serve_run_polls(fake, "applying", *[BLIP] * 3, "applied")
+
+    assert _call("run_wait", {"run_id": "run-1", "wait_seconds": 45}) == _waited(
+        "applying", [_seen("applying", "10:00:00")]
+    )
+    assert clock.sleeps == [15, 15, 15]
+
+
+def test_run_wait_fails_on_a_failed_first_poll(fake: FakeApi, clock: FakeClock) -> None:
+    """A first read that fails is exit code 1, with no sleep and no retry."""
+    fake.answer("/workspaces/ws-listed", _workspace())
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _failure(
+        "GET /runs/run-1 answered 404: no\n"
+    )
+    assert clock.sleeps == []
+    assert fake.requests == ["/runs/run-1"]
+
+
+def test_run_wait_fails_on_a_first_poll_with_no_status(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """A first answer with no status is exit code 1, with no sleep."""
+    _serve_run_polls(fake, _run(status=None))
+
+    assert _call("run_wait", {"run_id": "run-1"}) == _failure(
+        "GET /runs/run-1 answered no status\n"
+    )
+    assert clock.sleeps == []
+
+
+def test_run_wait_refuses_an_unlisted_workspace_with_no_sleep(
+    fake: FakeApi, clock: FakeClock
+) -> None:
+    """A run in an unlisted workspace is refused after two reads, before any wait."""
+    fake.answer("/runs/run-2", _run("run-2", "ws-other"))
+    fake.answer("/workspaces/ws-other", _workspace("ws-other", "other"))
+
+    assert _call("run_wait", {"run_id": "run-2"}) == _refusal(REFUSED_OTHER)
+    assert fake.requests == ["/runs/run-2", "/workspaces/ws-other"]
+    assert clock.sleeps == []

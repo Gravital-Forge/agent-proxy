@@ -7,6 +7,8 @@ reads only the run and its workspace before it checks that workspace.
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
+from time import monotonic, sleep, time
 from typing import NotRequired, TypedDict, TypeGuard
 
 from hcp_terraform_plugin import api, workspaces
@@ -26,6 +28,15 @@ NO_OP_ACTIONS = ["no-op"]
 PLAN_JSON_NOT_READY = "the plan JSON is not ready: the plan has not finished"
 PLAN_JSON_NOT_AN_OBJECT = "the plan JSON is not a JSON object"
 RESOURCE_CHANGES_NOT_A_LIST = "the plan JSON's resource_changes is not a list"
+DEFAULT_WAIT_SECONDS = 300
+POLL_SECONDS = 15
+MAX_POLL_FAILURES = 5
+SUCCEEDED_STATUSES = frozenset({"applied", "planned_and_finished", "planned_and_saved"})
+FAILED_STATUSES = frozenset(
+    {"errored", "discarded", "canceled", "force_canceled", "policy_soft_failed"}
+)
+FINAL_STATUSES = SUCCEEDED_STATUSES | FAILED_STATUSES
+SEEN_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class RunListInput(TypedDict):
@@ -36,6 +47,11 @@ class RunListInput(TypedDict):
 
 class RunInput(TypedDict):
     run_id: str
+
+
+class RunWaitInput(TypedDict):
+    run_id: str
+    wait_seconds: NotRequired[int]
 
 
 def workspace_list(
@@ -309,6 +325,79 @@ def _is_string_list(value: object) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
+def run_wait(
+    arguments: RunWaitInput, entries: Sequence[WorkspaceEntry]
+) -> dict[str, object]:
+    """Poll the run arguments name until its status is final or the wait runs out.
+
+    Raises:
+        RefusalError: entries do not allow the run's workspace.
+        ApiError: the first read failed or answered no status, or
+            MAX_POLL_FAILURES later polls failed in a row.
+    """
+    run_id = arguments["run_id"]
+    deadline = monotonic() + arguments.get("wait_seconds", DEFAULT_WAIT_SECONDS)
+    run, _workspace = _allowed_run(run_id, entries)
+    status = _run_status(run_id, run)
+    changes = [_status_seen(status)]
+    failures = 0
+    while status not in FINAL_STATUSES and monotonic() < deadline:
+        sleep(min(POLL_SECONDS, deadline - monotonic()))
+        try:
+            polled = _poll_status(run_id)
+        except ApiError as failure:
+            failures += 1
+            if failures == MAX_POLL_FAILURES:
+                raise ApiError(
+                    f"{MAX_POLL_FAILURES} polls of run {run_id!r} failed in a row; "
+                    f"the last: {failure}"
+                ) from failure
+            continue
+        failures = 0
+        if polled != status:
+            status = polled
+            changes.append(_status_seen(status))
+    final = status in FINAL_STATUSES
+    return {
+        "run": {
+            "id": _member(run, "id"),
+            "status": status,
+            "final": final,
+            "succeeded": status in SUCCEEDED_STATUSES if final else None,
+            "changes": changes,
+        }
+    }
+
+
+def _poll_status(run_id: str) -> str:
+    """Return the status of the run run_id names.
+
+    Raises:
+        ApiError: the read failed, or answered no status.
+    """
+    return _run_status(
+        run_id, _member(api.get_json(f"/runs/{api.safe_id(run_id)}"), "data")
+    )
+
+
+def _run_status(run_id: str, run: object) -> str:
+    """Return run's status, run being the run run_id names.
+
+    Raises:
+        ApiError: run holds no status string.
+    """
+    status = _member(run, "attributes", "status")
+    if not isinstance(status, str):
+        raise ApiError(f"GET /runs/{run_id} answered no status")
+    return status
+
+
+def _status_seen(status: str) -> dict[str, object]:
+    """Return status, with the time it is seen."""
+    seen_at = datetime.fromtimestamp(time(), UTC).strftime(SEEN_AT_FORMAT)
+    return {"status": status, "seen_at": seen_at}
+
+
 def _allowed_run(run_id: str, entries: Sequence[WorkspaceEntry]) -> tuple[object, str]:
     """Return the run run_id names, and its workspace as organization/name.
 
@@ -370,6 +459,7 @@ ACTIONS: Mapping[str, Callable[..., dict[str, object]]] = {
     "plan_log": plan_log,
     "apply_log": apply_log,
     "plan_summary": plan_summary,
+    "run_wait": run_wait,
 }
 
 
