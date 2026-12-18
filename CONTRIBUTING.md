@@ -122,12 +122,14 @@ its manifest.
 ## Changes and releases
 
 A pull request that changes a shipped path, which is any path under `core/` or `plugins/`, adds a
-change fragment. It never edits `CHANGELOG.md`.
+change fragment.
 
 A fragment is the file `changes/<slug>.<level>.md`. The slug holds lowercase letters, digits, and
 hyphens, and starts with a letter or a digit. The level is `patch` or `minor`, and it sets the next
 version. The body is the changelog bullets, written as `CHANGELOG.md` gives its entries, and it is
-never empty. A fragment has no front matter. Below 1.0, a breaking change takes `minor`.
+never empty. Write each link's target from the repository root, because the bullets move into
+`CHANGELOG.md` at that root. A fragment has no front matter. Below 1.0, a breaking change takes
+`minor`.
 
 A change to a shipped path that needs no note of its own takes the `no-release` label instead of a
 fragment. A test-only change is one. A Dependabot update is another: Dependabot labels its own pull
@@ -139,12 +141,12 @@ one line that names the rule that passed, or one line for each error. Every entr
 be a fragment with a body. `CHANGELOG.md` changes only on a `release/` branch, and a `release/`
 branch skips the shipped-path rule.
 
-A release pull request, from the branch `release/next`, writes the entry. It is rebuilt from the
-fragments on `main` with `python -m release_tools assemble`, run from `tools/release`. The command
-takes the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and
-the next patch otherwise. It writes the entry into `CHANGELOG.md`, lists the bullets in the order in
-which the fragments merged, and deletes the fragments it used. It works below 1.0 only, so going to
-1.0 is the operator's step. Merging the release pull request publishes the release through
+A release pull request, from the branch `release/next`, writes the entry. To rebuild it from the
+fragments on `main`, run `python -m release_tools assemble` from `tools/release`. The command takes
+the version after the newest `vX.Y.Z` tag: the next minor when any fragment is `minor`, and the next
+patch otherwise. It writes the entry into `CHANGELOG.md`, lists the bullets in the order in which
+the fragments merged, and deletes the fragments it used. It works below 1.0 only, so going to 1.0 is
+the operator's step. Merging the release pull request publishes the release through
 `.github/workflows/release.yml`, which [Published images](docs/architecture.md#published-images)
 describes.
 

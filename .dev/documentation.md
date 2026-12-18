@@ -39,8 +39,7 @@ something to describe creates it.
 - `CONTRIBUTING.md` gives the development setup, the packages, the test bars, how a change and a
   release are written, and the repository layout.
 - `CHANGELOG.md` holds one entry per release. A release pull request writes each entry from the
-  change fragments, as `CONTRIBUTING.md` gives under "Changes and releases". No other pull request
-  edits it.
+  change fragments, as `CONTRIBUTING.md` gives under "Changes and releases".
 - `LICENSE` is the MIT licence.
 - The third-party notice covers what the published images ship that the MIT licence does not cover.
 

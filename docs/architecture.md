@@ -730,7 +730,7 @@ and push output goes to stderr, so stdout holds only the image references.
 
 `.github/workflows/release.yml` runs after the `ci` workflow completes on `main`. Its one job,
 `publish`, runs only when that `ci` run was a push and succeeded, so a release publishes only a
-commit that CI passed. The job never releases the pushed commit itself. Its target is the last
+commit that CI passed. The job does not take the pushed commit as its target. Its target is the last
 commit on the pushed commit's first-parent history that changed `CHANGELOG.md`, which only a release
 pull request's merge does. A later push, or a cancelled run, therefore still releases that merge,
 and never a commit on top of it.
