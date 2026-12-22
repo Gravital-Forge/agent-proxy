@@ -131,10 +131,10 @@ change fragment.
 
 A fragment is the file `changes/<slug>.<level>.md`. The slug holds lowercase letters, digits, and
 hyphens, and starts with a letter or a digit. The level is `patch` or `minor`, and it sets the next
-version. The body is the changelog bullets, written as `CHANGELOG.md` gives its entries, and it is
-never empty. Write each link's target from the repository root, because the bullets move into
-`CHANGELOG.md` at that root. A fragment has no front matter. Below 1.0, a breaking change takes
-`minor`.
+version. The body is one or more Markdown bullets that say what the change brings, and it is never
+empty. A release's notes are made from its fragments' bodies, so write each link's target from the
+repository root: the notes point each relative link at the file in the release's tag. A fragment has
+no front matter. Below 1.0, a breaking change takes `minor`.
 
 A change to a shipped path that needs no note of its own takes the `no-release` label instead of a
 fragment. A test-only change is one. A Dependabot update is another: Dependabot labels its own pull
@@ -142,34 +142,53 @@ requests, and the update ships with the next release.
 
 The `fragments` job of the `changes` workflow enforces these rules. It runs
 `python -m release_tools check-pr` from `tools/release`, which judges the pull request and prints
-one line that names the rule that passed, or one line for each error. Every entry of `changes/` must
-be a fragment with a body, and each relative link target in a fragment, its `#anchor` left out, must
-name a file or directory that the pull request's head holds. `CHANGELOG.md` changes only on a
-`release/` branch of this repository, and such a branch skips the shipped-path rule. A pull request
-from a fork never counts as a `release/` branch.
+one line that names the rule that passed, or one line for each error. Every entry of `changes/` at
+the pull request's head must be a fragment with a body. Each relative link target in a fragment that
+the pull request adds or changes, its `#anchor` left out, must name a file or directory that the
+head holds. The links of the other fragments go unchecked: a released fragment stays in `changes/`,
+and a later move of a file it links to must not fail every pull request after it.
 
-A release pull request, from the branch `release/next`, writes the entry. Release automation outside
-this repository opens and merges it. To rebuild it by hand from the fragments on `main`, run this
-from `tools/release` in a checkout of `release/next`. The fetch comes first, because the command
-reads `origin/main` and the local tags:
+A pushed `vX.Y.Z` tag publishes a release, through `.github/workflows/release.yml`, which
+[Published images](docs/architecture.md#published-images) describes. Release automation outside this
+repository, or an admin, creates the tag on a commit on `main`. No other identity can create a `v*`
+tag, and only an admin can move or delete one.
+
+The tag must follow the release rule:
+
+- The previous release is the highest `vX.Y.Z` tag reachable from the tagged commit, other than the
+  tag itself.
+- The release's fragments are the files under `changes/` that the tagged commit adds to the previous
+  release's tree. With no such fragment, there is no release.
+- The version is the next minor when any of the release's fragments is `minor`, and the next patch
+  otherwise.
+- The rule holds below 1.0 only. It never calls for 1.0.0, and it refuses a previous release at
+  1.0.0 or above.
+
+A release's notes are its fragments' bodies, in the order in which the fragments merged, followed by
+its images. A released fragment stays in `changes/`, and a later pull request may delete it. No
+later release reads it again, because a release reads only the fragments added since the previous
+release.
+
+To release by hand, an admin tags a commit on `main`, `<commit>` below, and pushes the tag:
+
+```sh
+git tag vX.Y.Z <commit>
+git push origin vX.Y.Z
+```
+
+To check the tag before the push, run the release workflow's check from `tools/release` after the
+`git tag`. It prints the release's notes, or one line that says why the rule refuses the tag. The
+fetch comes first, because the check reads `origin/main`:
 
 ```sh
 git fetch origin
-git merge origin/main
-uv run python -m release_tools assemble --repo-root "$(git rev-parse --show-toplevel)" --from-ref origin/main
+uv run python -m release_tools notes --repo-root "$(git rev-parse --show-toplevel)" --tag vX.Y.Z --main origin/main --repo-url https://github.com/Gravital-Forge/agent-proxy
 ```
 
-The command reads every input from `origin/main` and writes the result over the working tree. It
-deletes only the fragments that the working tree holds, so the merge must come first: a fragment
-that the merge did not bring in would stay on `main` and go into the next release again. Without the
-merge, the command refuses, names the ref to merge, and writes nothing. The command counts up from
-the higher of the newest `vX.Y.Z` tag and the first `## X.Y.Z` heading of `CHANGELOG.md` on
-`origin/main`, so a release that merged but has not published yet is never assembled again or below.
-It takes the next minor when any fragment is `minor`, and the next patch otherwise. It writes the
-entry into `CHANGELOG.md`, and lists the bullets in the order in which the fragments merged. It
-works below 1.0 only, so going to 1.0 is the operator's step. Merging the release pull request
-publishes the release through `.github/workflows/release.yml`, which
-[Published images](docs/architecture.md#published-images) describes.
+When the workflow run fails after the check passed, in the image build or in the release's creation,
+re-run the failed workflow run. It builds the images again and creates the release. When the check
+refuses the tag, the run publishes nothing. An admin deletes the tag with
+`git push origin --delete vX.Y.Z`, and the right tag can then be pushed.
 
 ## Pins
 
@@ -204,8 +223,9 @@ Then change the pin in each of these places:
   that builds it into a static executable.
 - `plugins/` holds one uv package for each plugin.
 - `tools/` holds the uv packages that serve the repository. `tools/release/` holds the fragment
-  check and the release commands.
-- `changes/` holds the change fragments that await the next release.
+  check, and the check of a release tag that prints the release's notes.
+- `changes/` holds the change fragments: those that await the next release, and those that a release
+  already holds.
 - `docs/` holds the product's documents: how it works, how to deploy and check it, its reference,
   and how to write a plugin.
 - `examples/` holds a sample instance config.
