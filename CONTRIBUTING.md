@@ -177,8 +177,9 @@ git push origin vX.Y.Z
 ```
 
 To check the tag before the push, run the release workflow's check from `tools/release` after the
-`git tag`. It prints the release's notes, or one line that says why the rule refuses the tag. The
-fetch comes first, because the check reads `origin/main`:
+`git tag`. It prints the release's notes without the images section, which the workflow adds after
+the build. When the rule refuses the tag, it prints one line that says why. The fetch comes first,
+because the check reads `origin/main`:
 
 ```sh
 git fetch origin

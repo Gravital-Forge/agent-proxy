@@ -15,16 +15,22 @@ MAIN_SHA = "m" * 40
 
 
 def _check_pr_args(labels: str = "") -> list[str]:
-    return ["check-pr", "--repo-root", "/repo", "--base", BASE, "--head", HEAD] + [
-        "--labels",
-        labels,
+    return [
+        "check-pr",
+        *("--repo-root", "/repo"),
+        *("--base", BASE),
+        *("--head", HEAD),
+        *("--labels", labels),
     ]
 
 
 def _notes_args(tag: str = "v0.8.1") -> list[str]:
-    return ["notes", "--repo-root", "/repo", "--tag", tag, "--main", "main"] + [
-        "--repo-url",
-        URL,
+    return [
+        "notes",
+        *("--repo-root", "/repo"),
+        *("--tag", tag),
+        *("--main", "main"),
+        *("--repo-url", URL),
     ]
 
 
@@ -194,7 +200,7 @@ def test_a_malformed_tag_exits_1_not_2(
         [*_check_pr_args(), "--branch", "task/x"],
         ["notes"],
         _notes_args()[:-2],
-        [*_notes_args()[:5], *_notes_args()[7:]],
+        ["notes", "--repo-root", "/repo", "--tag", "v0.8.1", "--repo-url", URL],
         ["notes", "--repo-root", "/repo", "--version", "0.8.1", "--repo-url", URL],
     ],
 )
