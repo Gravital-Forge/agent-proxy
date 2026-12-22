@@ -4,38 +4,54 @@ import pytest
 from fake_git import FakeGit
 
 from release_tools.errors import ReleaseError
-from release_tools.version import (
-    Version,
-    newest_tag,
-    next_version,
-    parse_version,
-    tag_versions,
-)
+from release_tools.version import Version, next_version, parse_tag, previous_release
 
-TAGS = ("tag", "--list", "v*")
+COMMIT = "c" * 40
+
+
+def _merged(commit: str = COMMIT) -> tuple[str, ...]:
+    return ("tag", "--list", "v*", "--merged", commit)
 
 
 @pytest.mark.parametrize(
     ("text", "version"),
     [
-        ("0.8.0", Version(0, 8, 0)),
-        ("0.0.0", Version(0, 0, 0)),
-        ("1.10.200", Version(1, 10, 200)),
+        ("v0.8.0", Version(0, 8, 0)),
+        ("v0.0.0", Version(0, 0, 0)),
+        ("v1.10.200", Version(1, 10, 200)),
     ],
 )
-def test_a_version_parses_to_its_three_numbers(text: str, version: Version) -> None:
-    """X.Y.Z with no leading zero parses to numbers, and prints back the same."""
-    assert parse_version(text) == version
-    assert (str(version), version.tag) == (text, f"v{text}")
+def test_a_tag_parses_to_its_three_numbers(text: str, version: Version) -> None:
+    """vX.Y.Z with no leading zero parses to numbers, and prints back the same."""
+    assert parse_tag(text) == version
+    assert (version.tag, str(version)) == (text, text.removeprefix("v"))
 
 
 @pytest.mark.parametrize(
-    "text", ["", "0.8", "0.8.0.1", "v0.8.0", "00.8.0", "0.08.0", "0.8.0-rc1", " 0.8.0"]
+    "text",
+    [
+        "",
+        "0.8.0",
+        "v0.8",
+        "v0.8.0.1",
+        "V0.8.0",
+        "vv0.8.0",
+        "v00.8.0",
+        "v0.08.0",
+        "v0.8.00",
+        "v0.8.0-rc1",
+        " v0.8.0",
+        "v0.8.0\n",
+    ],
 )
-def test_a_malformed_version_is_refused(text: str) -> None:
-    """Anything but X.Y.Z with no leading zero is not a version."""
-    with pytest.raises(ReleaseError, match=f"^{re.escape(repr(text))} is not a vers"):
-        parse_version(text)
+def test_a_malformed_tag_is_refused(text: str) -> None:
+    """Anything but vX.Y.Z with no leading zero is not a release tag."""
+    with pytest.raises(
+        ReleaseError,
+        match=f"^{re.escape(repr(text))} is not a release tag: it does not match "
+        r"vX\.Y\.Z$",
+    ):
+        parse_tag(text)
 
 
 def test_versions_compare_as_numbers() -> None:
@@ -43,19 +59,33 @@ def test_versions_compare_as_numbers() -> None:
     assert Version(0, 10, 0) > Version(0, 9, 0) > Version(0, 8, 12)
 
 
-def test_the_newest_tag_is_the_highest_version_tag_by_number() -> None:
-    """The newest tag compares as numbers and ignores tags that are not vX.Y.Z."""
-    git = FakeGit({TAGS: "v0.9.0\nv0.10.0\nv0.2.1\nv0.11.0-rc1\nv00.12.0\nvnext\n"})
+def test_the_previous_release_is_the_highest_reachable_tag_by_number() -> None:
+    """Tags compare as numbers, and a tag that is not vX.Y.Z is left out."""
+    git = FakeGit(
+        {_merged(): "v0.9.0\nv0.10.0\nv0.2.1\nv0.11.0-rc1\nv00.12.0\nvnext\n"}
+    )
 
-    assert newest_tag(git) == Version(0, 10, 0)
+    assert previous_release(git, COMMIT, "v0.10.1") == Version(0, 10, 0)
 
 
-def test_no_version_tag_is_an_error() -> None:
-    """A repository with no vX.Y.Z tag has no newest version."""
-    git = FakeGit({TAGS: "v1\nvnext\n"})
+def test_the_tag_being_released_is_not_its_own_previous_release() -> None:
+    """The tag is reachable from its own commit, so the lookup leaves it out."""
+    git = FakeGit({_merged(): "v0.8.0\nv0.9.0\n"})
 
-    with pytest.raises(ReleaseError, match=r"^no tag matches v<major>\.<minor>\."):
-        newest_tag(git)
+    assert previous_release(git, COMMIT, "v0.9.0") == Version(0, 8, 0)
+
+
+@pytest.mark.parametrize("listing", ["", "v0.9.0\n", "vnext\nv0.9.0\nv1\n"])
+def test_no_other_reachable_tag_is_an_error(listing: str) -> None:
+    """With no vX.Y.Z tag but the tag itself, there is no previous release."""
+    git = FakeGit({_merged(): listing})
+
+    with pytest.raises(ReleaseError) as refused:
+        previous_release(git, COMMIT, "v0.9.0")
+
+    assert str(refused.value) == (
+        f"no vX.Y.Z tag other than v0.9.0 is reachable from {COMMIT}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -74,22 +104,18 @@ def test_the_next_version_follows_the_highest_level(
     assert next_version(Version(0, 8, 0), levels) == version
 
 
-def test_the_next_patch_counts_up_from_the_newest_patch() -> None:
-    """A patch release adds one to the newest tag's patch."""
+def test_the_next_patch_counts_up_from_the_previous_patch() -> None:
+    """A patch release adds one to the previous release's patch."""
     assert next_version(Version(0, 8, 3), ["patch"]) == Version(0, 8, 4)
 
 
-@pytest.mark.parametrize("newest", [Version(1, 0, 0), Version(2, 3, 4)])
-def test_a_newest_version_at_1_0_or_above_is_refused(newest: Version) -> None:
-    """Going to 1.0 is the operator's step, so assemble stays below it."""
-    with pytest.raises(ReleaseError, match=f"^the newest version v{newest} is at or"):
-        next_version(newest, ["patch"])
+@pytest.mark.parametrize("previous", [Version(1, 0, 0), Version(2, 3, 4)])
+def test_a_previous_release_at_1_0_or_above_is_refused(previous: Version) -> None:
+    """Going to 1.0 is the operator's step, so the release rule stays below it."""
+    with pytest.raises(ReleaseError) as refused:
+        next_version(previous, ["patch"])
 
-
-def test_tag_versions_lists_each_version_tag_and_nothing_else() -> None:
-    """Tags that are not vX.Y.Z are left out, and no tag at all is no error."""
-    assert tag_versions(FakeGit({TAGS: "v0.9.0\nvnext\nv0.10.0\n"})) == [
-        Version(0, 9, 0),
-        Version(0, 10, 0),
-    ]
-    assert tag_versions(FakeGit({TAGS: ""})) == []
+    assert str(refused.value) == (
+        f"the previous release v{previous} is at or above v1.0.0, "
+        "and the release rule holds only below 1.0"
+    )

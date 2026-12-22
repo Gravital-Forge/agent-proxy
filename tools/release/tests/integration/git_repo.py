@@ -77,10 +77,6 @@ class Repo:
         """Return the SHA of HEAD."""
         return self.git("rev-parse", "HEAD").strip()
 
-    def read(self, name: str) -> str:
-        """Return the working tree's file name."""
-        return (self.root / name).read_text(encoding="utf-8")
-
     def changes(self) -> list[str]:
         """Return the sorted names the working tree's changes/ holds."""
         directory = self.root / "changes"

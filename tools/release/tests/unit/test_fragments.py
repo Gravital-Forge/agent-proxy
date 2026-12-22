@@ -98,6 +98,41 @@ def test_a_fragment_path_is_a_well_named_file_directly_in_changes(
     assert fragments.is_fragment_path(path) is fragment
 
 
+def test_a_fragment_s_path_is_its_name_inside_changes() -> None:
+    """The path is the one git names the fragment by, from the repository root."""
+    assert Fragment(name="x.patch.md", level="patch", body="- X.").path == (
+        "changes/x.patch.md"
+    )
+
+
+def test_read_entries_reads_only_the_entries_it_is_given() -> None:
+    """Each (mode, path) entry is read at the ref; nothing else is listed."""
+    git = FakeGit(
+        {
+            _cat("changes/a.minor.md"): "- A.\n",
+            _cat("changes/empty.patch.md"): " \n",
+        }
+    )
+    entries = [
+        ("100644", "changes/a.minor.md"),
+        ("100644", "changes/sub/b.patch.md"),
+        ("120000", "changes/link.patch.md"),
+        ("160000", "changes/module.patch.md"),
+        ("100644", "changes/empty.patch.md"),
+    ]
+
+    assert fragments.read_entries(git, HEAD, entries) == FragmentScan(
+        fragments=(Fragment(name="a.minor.md", level="minor", body="- A."),),
+        errors=(
+            "changes/sub/b.patch.md: the name does not match "
+            + fragments.FRAGMENT_NAME.pattern,
+            "changes/link.patch.md: not a regular file",
+            "changes/module.patch.md: not a regular file",
+            "changes/empty.patch.md: the body is empty",
+        ),
+    )
+
+
 def test_read_fragments_parses_every_file_at_the_ref() -> None:
     """Each blob in changes/ at the ref is read and parsed, in tree order."""
     git = FakeGit(
