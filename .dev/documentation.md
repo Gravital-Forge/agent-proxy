@@ -10,7 +10,6 @@ Kept documentation is exactly these living documents, each path from the reposit
 - `docs/writing-a-plugin.md`
 - `plugins/<plugin>/README.md`, one for each plugin
 - `CONTRIBUTING.md`
-- `CHANGELOG.md`
 - `LICENSE`
 - the third-party notice for what the published images ship that the MIT licence does not cover
 
@@ -36,10 +35,8 @@ something to describe creates it.
 - `docs/writing-a-plugin.md` tells a plugin author what the image holds, and how to write and check
   its manifest.
 - Each `plugins/<plugin>/README.md` describes one plugin and stands alone.
-- `CONTRIBUTING.md` gives the development setup, the packages, the test bars, how a change and a
-  release are written, and the repository layout.
-- `CHANGELOG.md` holds one entry per release. A release pull request writes each entry from the
-  change fragments, as `CONTRIBUTING.md` gives under "Changes and releases".
+- `CONTRIBUTING.md` gives the development setup, the packages, the test bars, how a change is
+  written and how a release happens, and the repository layout.
 - `LICENSE` is the MIT licence.
 - The third-party notice covers what the published images ship that the MIT licence does not cover.
 

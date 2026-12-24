@@ -96,7 +96,8 @@ Each plugin is an image whose actions run in a cage. The repository holds these 
 - [`examples/instance.yaml`](examples/instance.yaml) is a sample instance config.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) tells a contributor how a change lands, how to set up and
   check it, and the rules for tests and pins.
-- [`CHANGELOG.md`](CHANGELOG.md) gives what each release brings.
+- [The releases](https://github.com/Gravital-Forge/agent-proxy/releases) give what each release
+  brings, and its images.
 
 ## Licence
 

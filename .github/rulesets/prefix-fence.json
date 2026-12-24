@@ -8,8 +8,7 @@
       "exclude": [
         "~DEFAULT_BRANCH",
         "refs/heads/task/**",
-        "refs/heads/dependabot/**",
-        "refs/heads/release/**"
+        "refs/heads/dependabot/**"
       ]
     }
   },

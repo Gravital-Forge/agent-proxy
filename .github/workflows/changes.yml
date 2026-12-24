@@ -24,14 +24,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          # A fork's label is owner:branch, which never starts with release/,
-          # so a fork's pull request never passes the release-branch rule.
-          BRANCH: >-
-            ${{ github.event.pull_request.head.repo.full_name == github.repository
-            && github.event.pull_request.head.ref
-            || github.event.pull_request.head.label }}
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: >-
           uv run --no-dev python -m release_tools check-pr
           --repo-root "$GITHUB_WORKSPACE" --base "$BASE" --head "$HEAD"
-          --branch "$BRANCH" --labels "$LABELS"
+          --labels "$LABELS"

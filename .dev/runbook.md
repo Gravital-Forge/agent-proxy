@@ -7,8 +7,8 @@ tells the operator how to make it public and to run the step again.
 ## How to use it
 
 - A **deployment runbook** installs agent-proxy or upgrades an instance onto a release. Every one
-  written under this project carries the image check exactly once. A release has no runbook: merging
-  its release pull request publishes it, as `CONTRIBUTING.md` gives under "Changes and releases".
+  written under this project carries the image check exactly once. A release has no runbook: pushing
+  its `vX.Y.Z` tag publishes it, as `CONTRIBUTING.md` gives under "Changes and releases".
 - The image check precedes the first step that pulls an image.
 - The image check is a `command` step:
   - Its packet file is `check-images.sh`: the script under "The script", copied verbatim and marked

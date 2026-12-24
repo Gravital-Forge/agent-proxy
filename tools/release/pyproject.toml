@@ -1,7 +1,7 @@
 [project]
 name = "agent-proxy-release"
 version = "0.0.1"
-description = "The agent-proxy release tooling: change fragments, the changelog, and the publish plan"
+description = "The agent-proxy release tooling: the fragment check on a pull request, and the notes of a release tag"
 authors = [{name = "Gravital Forge"}]
 license = "MIT"
 requires-python = ">=3.12,<3.13"

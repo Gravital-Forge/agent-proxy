@@ -8,9 +8,13 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 RULESET = REPO_ROOT / ".github" / "rulesets" / "required-checks.json"
 
 
-def _jobs(workflow: str) -> dict[str, dict[str, object]]:
+def _workflow(workflow: str) -> dict[object, object]:
     text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
-    return yaml.safe_load(text)["jobs"]
+    return yaml.safe_load(text)
+
+
+def _jobs(workflow: str) -> dict[str, dict[str, object]]:
+    return _workflow(workflow)["jobs"]
 
 
 def _check_names(workflow: str) -> set[str]:
@@ -37,3 +41,17 @@ def test_every_required_check_is_a_job_of_ci_or_changes() -> None:
 
     assert contexts
     assert contexts <= _check_names("ci.yml") | _check_names("changes.yml")
+
+
+def test_a_pushed_release_tag_starts_the_release() -> None:
+    """The release starts from the tag alone; PyYAML reads the key on as True."""
+    assert _workflow("release.yml")[True] == {"push": {"tags": ["v*"]}}
+
+
+def test_only_the_release_job_can_write_contents_and_packages() -> None:
+    """A write permission at the top would reach every job the file gains."""
+    workflow = _workflow("release.yml")
+    [job] = _jobs("release.yml").values()
+
+    assert workflow["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {"contents": "write", "packages": "write"}

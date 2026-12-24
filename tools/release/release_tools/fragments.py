@@ -1,4 +1,5 @@
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -19,6 +20,11 @@ class Fragment:
     name: str
     level: Level
     body: str
+
+    @property
+    def path(self) -> str:
+        """The fragment's path from the repository root."""
+        return f"{CHANGES_DIR}/{self.name}"
 
 
 @dataclass(frozen=True)
@@ -65,13 +71,26 @@ def is_fragment_path(path: str) -> bool:
 
 def read_fragments(git: Git, ref: str) -> FragmentScan:
     """Read and parse every entry of changes/ at ref, through git."""
-    fragments: list[Fragment] = []
-    errors: list[str] = []
     listing = git("ls-tree", "-z", ref, f"{CHANGES_DIR}/")
+    entries: list[tuple[str, str]] = []
     for entry in filter(None, listing.split("\0")):
         header, _, path = entry.partition("\t")
-        mode, kind, _ = header.split(" ")
-        if kind != "blob" or mode not in REGULAR_FILE_MODES:
+        entries.append((header.split(" ")[0], path))
+    return read_entries(git, ref, entries)
+
+
+def read_entries(
+    git: Git, ref: str, entries: Iterable[tuple[str, str]]
+) -> FragmentScan:
+    """Read and parse each (mode, path) entry of changes/ at ref, through git.
+
+    The mode alone tells a regular file: a directory, a symbolic link, and a
+    submodule each have a mode of their own.
+    """
+    fragments: list[Fragment] = []
+    errors: list[str] = []
+    for mode, path in entries:
+        if mode not in REGULAR_FILE_MODES:
             errors.append(f"{path}: not a regular file")
             continue
         name = path.removeprefix(f"{CHANGES_DIR}/")

@@ -10,7 +10,6 @@ BASE = "base1"
 HEAD = "head1"
 DIFF = ("diff", "--no-renames", "--name-status", "-z", f"{BASE}...{HEAD}")
 LS_TREE = ("ls-tree", "-z", HEAD, "changes/")
-FEATURE = "task/feature"
 NO_LABELS: frozenset[str] = frozenset()
 NO_RELEASE = frozenset({"no-release"})
 CLEAN = FragmentScan(fragments=(), errors=())
@@ -22,7 +21,6 @@ SHIPPED_ERROR = (
     "core/agent-proxy/x.py is a shipped path, so the pull request adds a fragment "
     "to changes/ or carries the no-release label"
 )
-CHANGELOG_ERROR = "CHANGELOG.md changes only on a release/ branch"
 
 
 def _changes(*pairs: str) -> tuple[Change, ...]:
@@ -43,42 +41,6 @@ def test_read_changes_of_an_empty_diff_is_empty() -> None:
     assert check_pr.read_changes(FakeGit({DIFF: ""}), BASE, HEAD) == ()
 
 
-@pytest.mark.parametrize("branch", ["release/next", "release/0.9.0"])
-def test_a_release_branch_passes_whatever_it_changes(branch: str) -> None:
-    """A release/ branch may change the changelog and shipped paths freely."""
-    changes = _changes("M CHANGELOG.md", "M core/agent-proxy/x.py", "D changes/a.md")
-
-    assert check_pr.judge(changes, CLEAN, branch, NO_LABELS) == Passed(
-        check_pr.RELEASE_BRANCH_REASON
-    )
-
-
-def test_a_release_branch_still_fails_a_bad_fragment() -> None:
-    """The fragment rules hold on a release/ branch."""
-    assert check_pr.judge((), BAD_SCAN, "release/next", NO_LABELS) == Failed(
-        (BAD_ENTRY,)
-    )
-
-
-@pytest.mark.parametrize("branch", ["releases/next", "task/release/x", "release"])
-def test_only_a_release_prefix_makes_a_release_branch(branch: str) -> None:
-    """A branch is a release branch only when its name starts with release/."""
-    changes = _changes("M CHANGELOG.md")
-
-    assert check_pr.judge(changes, CLEAN, branch, NO_LABELS) == Failed(
-        (CHANGELOG_ERROR,)
-    )
-
-
-def test_a_changelog_change_outside_a_release_branch_fails() -> None:
-    """CHANGELOG.md changes only on a release/ branch, whatever else holds."""
-    changes = _changes("A changes/feature.patch.md", "M CHANGELOG.md")
-
-    assert check_pr.judge(changes, WITH_FRAGMENT, FEATURE, NO_RELEASE) == Failed(
-        (CHANGELOG_ERROR,)
-    )
-
-
 @pytest.mark.parametrize(
     "change",
     ["M core/agent-proxy/x.py", "A core/agent-proxy/x.py", "D core/agent-proxy/x.py"],
@@ -87,9 +49,7 @@ def test_a_shipped_change_with_no_fragment_fails(change: str) -> None:
     """Changing, adding, or deleting a shipped path needs a fragment or the label."""
     changes = _changes("M README.md", change, "M plugins/git/y.py")
 
-    assert check_pr.judge(changes, CLEAN, FEATURE, NO_LABELS) == Failed(
-        (SHIPPED_ERROR,)
-    )
+    assert check_pr.judge(changes, CLEAN, NO_LABELS) == Failed((SHIPPED_ERROR,))
 
 
 @pytest.mark.parametrize("change", ["M changes/old.patch.md", "D changes/old.patch.md"])
@@ -97,17 +57,15 @@ def test_a_fragment_that_is_not_added_does_not_count(change: str) -> None:
     """Only an added fragment satisfies the shipped-path rule."""
     changes = _changes("M core/agent-proxy/x.py", change)
 
-    assert check_pr.judge(changes, CLEAN, FEATURE, NO_LABELS) == Failed(
-        (SHIPPED_ERROR,)
-    )
+    assert check_pr.judge(changes, CLEAN, NO_LABELS) == Failed((SHIPPED_ERROR,))
 
 
 def test_every_error_is_reported() -> None:
-    """Bad fragments, the changelog, and the shipped rule each add one error."""
-    changes = _changes("M CHANGELOG.md", "M core/agent-proxy/x.py")
+    """Bad fragments and the shipped rule each add one error."""
+    changes = _changes("M README.md", "M core/agent-proxy/x.py")
 
-    assert check_pr.judge(changes, BAD_SCAN, FEATURE, NO_LABELS) == Failed(
-        (BAD_ENTRY, CHANGELOG_ERROR, SHIPPED_ERROR)
+    assert check_pr.judge(changes, BAD_SCAN, NO_LABELS) == Failed(
+        (BAD_ENTRY, SHIPPED_ERROR)
     )
 
 
@@ -115,7 +73,7 @@ def test_an_added_fragment_passes_a_shipped_change() -> None:
     """A shipped change with an added fragment passes, naming the fragment rule."""
     changes = _changes("M core/agent-proxy/x.py", "A changes/feature.patch.md")
 
-    assert check_pr.judge(changes, WITH_FRAGMENT, FEATURE, NO_LABELS) == Passed(
+    assert check_pr.judge(changes, WITH_FRAGMENT, NO_LABELS) == Passed(
         check_pr.FRAGMENT_ADDED_REASON
     )
 
@@ -124,7 +82,7 @@ def test_an_added_fragment_wins_over_the_label() -> None:
     """With a fragment and the label both present, the fragment is the reason."""
     changes = _changes("M core/agent-proxy/x.py", "A changes/feature.patch.md")
 
-    assert check_pr.judge(changes, WITH_FRAGMENT, FEATURE, NO_RELEASE) == Passed(
+    assert check_pr.judge(changes, WITH_FRAGMENT, NO_RELEASE) == Passed(
         check_pr.FRAGMENT_ADDED_REASON
     )
 
@@ -133,7 +91,7 @@ def test_an_added_fragment_with_no_shipped_change_names_the_fragment() -> None:
     """A fragment added beside no shipped change still passes on the fragment."""
     changes = _changes("A changes/feature.patch.md")
 
-    assert check_pr.judge(changes, WITH_FRAGMENT, FEATURE, NO_LABELS) == Passed(
+    assert check_pr.judge(changes, WITH_FRAGMENT, NO_LABELS) == Passed(
         check_pr.FRAGMENT_ADDED_REASON
     )
 
@@ -146,7 +104,7 @@ def test_the_no_release_label_passes_a_shipped_change(labels: frozenset[str]) ->
     """The no-release label lets a shipped change through with no fragment."""
     changes = _changes("M plugins/git/y.py")
 
-    assert check_pr.judge(changes, CLEAN, FEATURE, labels) == Passed(
+    assert check_pr.judge(changes, CLEAN, labels) == Passed(
         check_pr.NO_RELEASE_LABEL_REASON
     )
 
@@ -155,7 +113,7 @@ def test_the_label_wins_over_no_shipped_change() -> None:
     """With the label and no shipped change, the label is the reason."""
     changes = _changes("M README.md")
 
-    assert check_pr.judge(changes, CLEAN, FEATURE, NO_RELEASE) == Passed(
+    assert check_pr.judge(changes, CLEAN, NO_RELEASE) == Passed(
         check_pr.NO_RELEASE_LABEL_REASON
     )
 
@@ -166,21 +124,21 @@ def test_the_label_wins_over_no_shipped_change() -> None:
 )
 def test_a_change_outside_the_shipped_paths_passes(change: str) -> None:
     """A path outside core/ and plugins/ ships nothing and needs no fragment."""
-    assert check_pr.judge(_changes(change), CLEAN, FEATURE, NO_LABELS) == Passed(
+    assert check_pr.judge(_changes(change), CLEAN, NO_LABELS) == Passed(
         check_pr.NOTHING_SHIPPED_REASON
     )
 
 
 def test_an_empty_pull_request_passes_with_nothing_shipped() -> None:
     """A diff with no change passes on the last rule."""
-    assert check_pr.judge((), CLEAN, FEATURE, NO_LABELS) == Passed(
+    assert check_pr.judge((), CLEAN, NO_LABELS) == Passed(
         check_pr.NOTHING_SHIPPED_REASON
     )
 
 
 def test_a_bad_fragment_fails_a_pull_request_that_otherwise_passes() -> None:
     """A bad entry in changes/ fails a pull request with no other problem."""
-    assert check_pr.judge(_changes("M README.md"), BAD_SCAN, FEATURE, NO_LABELS) == (
+    assert check_pr.judge(_changes("M README.md"), BAD_SCAN, NO_LABELS) == (
         Failed((BAD_ENTRY,))
     )
 
@@ -195,7 +153,7 @@ def test_check_pr_judges_the_diff_and_the_fragments_at_head() -> None:
         }
     )
 
-    verdict = check_pr.check_pr(git, BASE, HEAD, FEATURE, NO_LABELS)
+    verdict = check_pr.check_pr(git, BASE, HEAD, NO_LABELS)
 
     assert verdict == Passed(check_pr.FRAGMENT_ADDED_REASON)
 
@@ -233,18 +191,37 @@ def test_broken_links_names_each_relative_target_head_does_not_hold() -> None:
     )
 
 
-@pytest.mark.parametrize("branch", [FEATURE, "release/next"])
-def test_check_pr_fails_a_broken_link_on_every_branch(branch: str) -> None:
-    """The link rule is a fragment rule, so it holds on a release/ branch too."""
+@pytest.mark.parametrize("status", ["A", "M"])
+def test_check_pr_fails_a_broken_link_in_a_fragment_it_adds_or_modifies(
+    status: str,
+) -> None:
+    """A fragment the pull request writes has each relative link checked."""
     git = FakeGit(
         {
-            DIFF: "A\0changes/feature.patch.md\0",
+            DIFF: f"{status}\0changes/feature.patch.md\0",
             LS_TREE: "100644 blob 1111\tchanges/feature.patch.md\0",
             ("cat-file", "blob", f"{HEAD}:changes/feature.patch.md"): "- [a](a.md).\n",
             _exists("a.md"): _missing("a.md"),
         }
     )
 
-    assert check_pr.check_pr(git, BASE, HEAD, branch, NO_LABELS) == Failed(
+    assert check_pr.check_pr(git, BASE, HEAD, NO_LABELS) == Failed(
         ("changes/feature.patch.md: the link a.md names no file or directory at head1",)
+    )
+
+
+def test_check_pr_leaves_the_links_of_an_untouched_fragment_alone() -> None:
+    """A released fragment stays in changes/, and a later move must not fail it."""
+    git = FakeGit(
+        {
+            DIFF: "M\0README.md\0",
+            LS_TREE: "100644 blob 1111\tchanges/released.patch.md\0",
+            ("cat-file", "blob", f"{HEAD}:changes/released.patch.md"): (
+                "- [gone](docs/gone.md).\n"
+            ),
+        }
+    )
+
+    assert check_pr.check_pr(git, BASE, HEAD, NO_LABELS) == Passed(
+        check_pr.NOTHING_SHIPPED_REASON
     )

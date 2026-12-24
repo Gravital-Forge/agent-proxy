@@ -1,7 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from release_tools.changelog import CHANGELOG, relative_link_targets
 from release_tools.errors import ReleaseError
 from release_tools.fragments import (
     CHANGES_DIR,
@@ -11,12 +10,11 @@ from release_tools.fragments import (
     read_fragments,
 )
 from release_tools.git import Git
+from release_tools.links import relative_link_targets
 
-RELEASE_BRANCH_PREFIX = "release/"
 NO_RELEASE_LABEL = "no-release"
 SHIPPED_PREFIXES = ("core/", "plugins/")
 
-RELEASE_BRANCH_REASON = "a release/ branch, where only the fragment rules apply"
 FRAGMENT_ADDED_REASON = "a fragment is added"
 NO_RELEASE_LABEL_REASON = "the no-release label is set"
 NOTHING_SHIPPED_REASON = "no shipped path changed"
@@ -40,28 +38,30 @@ class Failed:
     errors: tuple[str, ...]
 
 
-def check_pr(
-    git: Git, base: str, head: str, branch: str, labels: frozenset[str]
-) -> Passed | Failed:
-    """Judge the pull request from base to head on branch, carrying labels."""
+def check_pr(git: Git, base: str, head: str, labels: frozenset[str]) -> Passed | Failed:
+    """Judge the pull request from base to head, carrying labels.
+
+    Only the fragments the pull request adds or modifies have their links
+    checked. A released fragment stays in changes/, so a later move of the file
+    it links to must not fail every pull request after it.
+    """
     changes = read_changes(git, base, head)
     scan = read_fragments(git, head)
-    link_errors = broken_links(git, head, scan.fragments)
-    return judge(
-        changes, replace(scan, errors=scan.errors + link_errors), branch, labels
+    changed = {change.path for change in changes}
+    link_errors = broken_links(
+        git, head, [fragment for fragment in scan.fragments if fragment.path in changed]
     )
+    return judge(changes, replace(scan, errors=scan.errors + link_errors), labels)
 
 
 def broken_links(git: Git, head: str, fragments: Sequence[Fragment]) -> tuple[str, ...]:
     """Name each relative link target of fragments that head holds no path for.
 
-    A target's #anchor is not part of its path. The Markdown lint checks these
-    links only once a release writes them into CHANGELOG.md, so without this
-    check a broken target fails the release pull request, not its own.
+    A target's #anchor is not part of its path. The release notes point each
+    target at the tag's tree, so a broken target would publish a dead link.
     """
     return tuple(
-        f"{CHANGES_DIR}/{fragment.name}: the link {target} names no file or "
-        f"directory at {head}"
+        f"{fragment.path}: the link {target} names no file or directory at {head}"
         for fragment in fragments
         for target in relative_link_targets(fragment.body)
         if not _holds(git, head, target.partition("#")[0])
@@ -87,13 +87,10 @@ def read_changes(git: Git, base: str, head: str) -> tuple[Change, ...]:
 
 
 def judge(
-    changes: Sequence[Change], scan: FragmentScan, branch: str, labels: frozenset[str]
+    changes: Sequence[Change], scan: FragmentScan, labels: frozenset[str]
 ) -> Passed | Failed:
-    """Apply the fragment, changelog, and shipped-path rules to one pull request."""
+    """Apply the fragment and shipped-path rules to one pull request."""
     errors = list(scan.errors)
-    if branch.startswith(RELEASE_BRANCH_PREFIX):
-        return Failed(tuple(errors)) if errors else Passed(RELEASE_BRANCH_REASON)
-
     fragment_added = any(
         change.status == "A" and is_fragment_path(change.path) for change in changes
     )
@@ -101,8 +98,6 @@ def judge(
     shipped = [
         change.path for change in changes if change.path.startswith(SHIPPED_PREFIXES)
     ]
-    if any(change.path == CHANGELOG for change in changes):
-        errors.append(f"{CHANGELOG} changes only on a {RELEASE_BRANCH_PREFIX} branch")
     if shipped and not fragment_added and not labelled:
         errors.append(
             f"{shipped[0]} is a shipped path, so the pull request adds a fragment "
