@@ -13,7 +13,7 @@ tells the operator how to make it public and to run the step again.
 - The image check is a `command` step:
   - Its packet file is `check-images.sh`: the script under "The script", copied verbatim and marked
     executable. The step lists it in its `files` array: `"files": ["check-images.sh"]`.
-  - Its command is `"$RUNBOOK_DIR/check-images.sh" Gravital-Forge/agent-proxy <tag>`, with `<tag>`
+  - Its command is `"$RUNSTEPS_DIR/check-images.sh" Gravital-Forge/agent-proxy <tag>`, with `<tag>`
     the release's `vX.Y.Z` tag.
   - Its `outputMark` is `plain`.
   - Its expected outcome is one `public:` line per image, and exit status 0.
