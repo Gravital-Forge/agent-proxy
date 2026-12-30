@@ -534,8 +534,8 @@ follow the organization's plan.
 
 `image_upload` uploads images to GitHub and returns a link to each. It creates, edits, and comments
 on nothing. GitHub takes an upload only from a user's token, never from an app's. So a grant of this
-action lets a caller hold a user's token for uploads alone, and show the images in a comment that it
-posts with `pr_reply` under another token.
+action can hold a user's token for uploads alone. The caller can then show the images in a comment
+that it posts with `pr_reply`, whose grant holds another token.
 
 GitHub decides who can open a link: whoever it lets read the repository can see the image. An upload
 cannot be undone or deleted.
@@ -561,6 +561,9 @@ same path in the cage. The path begins with `/`, and it may hold a `#`, which `a
 Each file is a png, jpg, jpeg, gif, or webp image, holds at least one byte, and is at most 10 MiB. A
 video is refused. GitHub's own limits apply after these.
 
+The action does not check for a file that one call names twice. Such a file uploads twice, the
+result's `images` holds a link for each copy, and nobody can delete either copy.
+
 ### What `image_upload` refuses
 
 The script checks a call in the order below, and the first check that fails refuses the call, as
@@ -579,8 +582,11 @@ turns it on.
    - `image_upload needs the grant's roots: AGENT_PROXY_ROOTS is not set`
    - `AGENT_PROXY_ROOTS must be a JSON array of absolute paths, got '<value>'`
 4. Each image, in the input's order, passes these checks in turn. `<path>` is the entry's `path` as
-   given. The first three follow the rules that [What `attach` refuses](#what-attach-refuses) gives
-   for a path, with the image types alone.
+   given. The first three judge each path alone, by these rules from
+   [What `attach` refuses](#what-attach-refuses): the real path and the opened file's path lie below
+   a root, the path opens as a regular file, and the extension of the path as given and of the
+   opened file's path, compared lowercase, is an accepted one. Only the image types are accepted
+   here.
    - `image_upload path '<path>' resolves outside the grant's roots`
    - `image_upload path '<path>' is not a regular file`
    - `image_upload path '<path>' is not a png, jpg, jpeg, gif, or webp file`
@@ -593,8 +599,8 @@ turns it on.
    - `the token's user has <permission> on repository '<repo>', and an upload needs write access`
 
 The last check judges the user, not the token. A token that is narrower than its user can pass it
-and still be unable to write. GitHub then answers the upload with a 404, and the call ends as a
-failed upload with `HTTP 404` in `stderr`.
+and still be unable to write. The upload then fails, the call ends as a failed upload, and `stderr`
+gives GitHub's status.
 
 ### What an image upload returns
 
