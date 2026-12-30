@@ -246,8 +246,9 @@ ID or the store. For example, an action whose `upload_inputs` is `["file"]` read
 
 ### Choosing how an action takes a file
 
-An action can read a file from an upload, or from one of its grant's roots. When the action does not
-otherwise need the agent's directory, prefer an upload:
+A [script action](#a-script-action) can read a file from an upload, or from one of its grant's
+roots. A command action or a provider action cannot take an upload. When the action does not
+otherwise need the agent's directory, prefer an upload, and so a script action:
 
 - The cage sees that one file, and nothing else of the agent's.
 - The agent can run on another machine, because it sends the file to a URL.

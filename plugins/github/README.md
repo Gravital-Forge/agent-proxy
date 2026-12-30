@@ -119,7 +119,7 @@ for `pr_create` and `pr_edit` with `attach`, where the script replaces each priv
 [Tags](#tags) gives what each prints. `run_rerun` returns a failed read's result or the re-run's
 result unchanged, and otherwise refuses, as [Re-runs](#re-runs) gives. `pr_merge` likewise returns a
 failed read's result or the merge's result unchanged, as [Merges](#merges) gives. `image_upload`
-sums up its gh commands in its result, and adds the member `url` when the image uploaded, as
+sums up its gh commands in its result, and adds the member `url` when GitHub's answer gives it, as
 [What an image upload returns](#what-an-image-upload-returns) gives.
 
 `pr_create` and `pr_edit` add two members when the last non-empty line of gh's stdout is a pull
@@ -562,8 +562,11 @@ members. It refuses any other member.
 - `name` is the file name that GitHub gets, such as `settings-page.png`. An upload keeps no file
   name, so the call gives one. It is not empty, and it holds no `/`.
 
-The image is a png, jpg, jpeg, gif, or webp file, as the extension of `name` says. It holds at least
-one byte, and is at most 10 MiB. A video is refused. GitHub's own limits apply after these.
+`name` ends in the extension png, jpg, jpeg, gif, or webp. The uploaded file holds at least one
+byte, and is at most 10 MiB. GitHub's own limits apply after these.
+
+The script does not look at what the file holds. So the caller makes sure that the upload holds the
+image before the call, because an image on GitHub cannot be deleted.
 
 Once the caller needs the upload no more, it deletes it with `agent-proxy_upload_delete`. That
 removes agent-proxy's copy alone, and the image on GitHub stays.
@@ -600,13 +603,15 @@ gives GitHub's status.
 ### What an image upload returns
 
 Every result the script prints holds `exit_code`, `stdout`, and `stderr`. It also holds `url`, the
-image's link, `https://github.com/user-attachments/assets/<id>`, exactly when the image uploaded. A
-call ends in one of these ways:
+image's link, `https://github.com/user-attachments/assets/<id>`, exactly when gh's upload exits 0
+and GitHub's answer holds that link. A call ends in one of these ways:
 
 - **Uploaded.** `exit_code` is 0, `url` is the link, and `stdout` and `stderr` are empty.
 - **The upload failed.** `exit_code` is gh's, and `stdout` is GitHub's answer. `stderr` is
-  `could not upload <name>: `, then gh's error. When gh exits 0 and the answer holds no asset link,
-  `exit_code` is 1 and `stderr` is `could not upload <name>: GitHub's answer holds no asset URL`.
+  `could not upload <name>: `, then gh's error.
+- **The answer holds no asset link.** gh exits 0, but GitHub's answer gives no link. `exit_code` is
+  1, `stdout` is GitHub's answer, and `stderr` is
+  `could not upload <name>: GitHub's answer holds no asset URL`.
 - **The repository read failed.** `exit_code`, `stdout`, and `stderr` are gh's.
 - **Refused.** `exit_code` is 2, and `stderr` gives the reason.
 - **Timed out.** The script prints its result only at its end. A call that passes its timeout, which
@@ -614,8 +619,8 @@ call ends in one of these ways:
   [Refusals](../../docs/reference.md#refusals) in its reference gives. That refusal holds no `url`,
   even when the image had uploaded.
 
-So a call that timed out may still have put the image on GitHub. A second call then leaves a second
-copy, and nobody can delete either one.
+So a call that timed out, or whose answer holds no asset link, may still have put the image on
+GitHub. A second call then leaves a second copy, and nobody can delete either one.
 
 ### The grant for image uploads
 
