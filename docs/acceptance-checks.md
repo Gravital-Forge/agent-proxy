@@ -553,3 +553,47 @@ README.
        ```
 
     The check passes when each result is as given.
+
+21. **An image upload with a real token.** This check shows that the github plugin's `image_upload`
+    uploads an image with a user's real token, under a grant that gives that token nothing else to
+    do, and that the image renders in a pull-request comment that an app posts, when nothing else in
+    the repository shows it. It also shows that a path outside the grant's root is refused. The
+    github plugin's [Image uploads](../plugins/github/README.md#image-uploads) gives the rest of
+    what `image_upload` does.
+
+    Take a repository, `<repo>` below, as `owner/name`, and a user's personal access token that can
+    write to it. Store the token as the credential `github-upload-token`, as
+    [The first start](deployment.md#the-first-start) gives. Take a GitHub App installed on the
+    repository with Pull requests "Read and write", and provide its installation token as check 14
+    does. Open a scratch pull request on the repository, and note its number.
+
+    Give two grants of the github plugin. Put the config in force as
+    [Changing the config](deployment.md#changing-the-config) gives.
+
+    - `github.image_upload`, shaped like the one in the plugin's
+      [A grant](../plugins/github/README.md#a-grant): its `roots` name a directory below the tree,
+      `<root>` below, with mode `ro`; its `credentials` give `github-upload-token` as `GH_TOKEN`;
+      and its `GITHUB_REPOS` names `<repo>`. No other grant names `github-upload-token`.
+    - `github.pr_reply`, with `roots: []`, `domains: [api.github.com]`, the App's provided
+      credential as `GH_TOKEN`, and the same `GITHUB_REPOS`.
+
+    1. As the agent, write two PNG files: `<root>/upload-check.png`, with an image that appears
+       nowhere in the repository or its pull requests, and one outside `<root>`, `<outside>` below.
+    2. Through the agent's MCP client, call `github_image_upload` with `repo` set to `<repo>`, and
+       `images` set to `[{"path": "<root>/upload-check.png"}]`. The result's `exit_code` is 0. Its
+       `images` holds one entry, whose `path` is the path you gave, and whose `url`, `<url>` below,
+       begins `https://github.com/user-attachments/assets/`. The pull request's page shows no
+       change.
+    3. Call `github_pr_reply` with `repo` set to `<repo>`, `pr_number` set to the scratch pull
+       request's number, and `body` set to `![upload check](<url>)`. The result's `exit_code` is 0.
+    4. As the operator, open the pull request's page on GitHub. The new comment is from the App, and
+       the image shows in it.
+    5. Call `github_image_upload` again, with `images` set to `[{"path": "<outside>"}]`. The
+       result's `exit_code` is 2, its `images` is empty, and its `stderr` holds:
+
+       ```text
+       github plugin refused: image_upload path '<outside>' resolves outside the grant's roots
+       ```
+
+    The check passes when each result is as given and the image renders in step 4. Afterwards, close
+    the scratch pull request. The uploaded image stays, because an upload cannot be deleted.
