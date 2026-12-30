@@ -54,8 +54,10 @@ SCRIPT_INPUTS: dict[str, dict[str, object]] = {
     "tag_create": {"repo": "o/n", "tag": "v0.6.1", "sha": SHA},
     "run_rerun": {"repo": "o/n", "run_id": 11},
     "pr_merge": {"repo": "o/n", "pr_number": 31, "head_sha": SHA},
+    "image_upload": {"repo": "o/n", "image": "/uploads/image", "name": "x.png"},
 }
-GH_SCRIPT_ACTIONS = sorted(set(SCRIPT_INPUTS) - {"job_log_url"})
+# image_upload needs a file and a user's token, so its own tests run it.
+GH_SCRIPT_ACTIONS = sorted(set(SCRIPT_INPUTS) - {"job_log_url", "image_upload"})
 
 
 @dataclass
@@ -230,6 +232,7 @@ def test_actions_holds_each_script_action() -> None:
         "tag_create",
         "run_rerun",
         "pr_merge",
+        "image_upload",
     }
 
 
@@ -1375,6 +1378,374 @@ def test_pull_request_head_refuses_a_read_that_is_not_a_head(stdout: str) -> Non
         scripts.RefusalError, match="^pull request 9 printed no head to check$"
     ):
         scripts.pull_request_head("9", stdout)
+
+
+USER_TOKEN = "ghp_" + "u" * 36
+UPLOAD_TARGET_QUERY = (
+    "query UploadTarget($owner: String!, $name: String!) {"
+    " repository(owner: $owner, name: $name) { databaseId viewerPermission } }"
+)
+IMAGE_UPLOAD_URL = "https://uploads.github.com/user-attachments/assets"
+ASSET_URL = "https://github.com/user-attachments/assets/fake-"
+NOT_A_USERS_TOKEN = (
+    "GH_TOKEN is not a user's token, and GitHub takes an image only from one"
+)
+IMAGE_SIZE_LIMIT = 10 * 1024 * 1024
+
+
+@pytest.fixture
+def image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An uploaded file as the core mounts it, under a user's token and any repo of o.
+
+    The mounted file has the input's name, so its path gives no extension.
+    """
+    monkeypatch.setenv("GITHUB_REPOS", "o/*")
+    monkeypatch.setenv("GH_TOKEN", USER_TOKEN)
+    path = tmp_path / "image"
+    path.write_bytes(b"image bytes")
+    return path
+
+
+def _upload(
+    image: Path, name: str = "shot.png", repo: str = "o/n"
+) -> scripts.ScriptResult:
+    """Run run_script for image_upload of image to repo, as name."""
+    arguments = {"repo": repo, "image": str(image), "name": name}
+    return scripts.run_script("image_upload", json.dumps(arguments).encode())
+
+
+def _read_of_target(name: str = "n") -> list[str]:
+    """Return the argv of image_upload's read of repository o/name."""
+    return [
+        "api",
+        "graphql",
+        "-f",
+        f"query={UPLOAD_TARGET_QUERY}",
+        "-f",
+        "owner=o",
+        "-f",
+        f"name={name}",
+        "--jq",
+        ".data.repository",
+    ]
+
+
+def test_image_upload_reads_the_repository_then_uploads_the_image(
+    image: Path, gh_log: Path
+) -> None:
+    """The read gives the repository's ID, and one gh api POST sends the file."""
+    _upload(image)
+
+    assert _calls(gh_log) == [
+        _read_of_target(),
+        [
+            "api",
+            "-X",
+            "POST",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "Content-Type: application/octet-stream",
+            "--input",
+            str(image),
+            f"{IMAGE_UPLOAD_URL}?"
+            "name=shot.png&content_type=image%2Fpng&repository_id=7",
+        ],
+    ]
+
+
+def test_image_upload_returns_the_images_url(image: Path) -> None:
+    """An upload is exit 0, no streams, and the asset link."""
+    assert _upload(image) == {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "url": f"{ASSET_URL}shot.png",
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "content_type"),
+    [
+        ("a.png", "image%2Fpng"),
+        ("a.jpg", "image%2Fjpeg"),
+        ("a.jpeg", "image%2Fjpeg"),
+        ("a.gif", "image%2Fgif"),
+        ("a.webp", "image%2Fwebp"),
+        ("a.b.PNG", "image%2Fpng"),
+    ],
+)
+def test_image_upload_takes_the_content_type_from_the_names_extension(
+    image: Path, gh_log: Path, name: str, content_type: str
+) -> None:
+    """The extension counts in any case, and name goes out as given."""
+    _upload(image, name)
+
+    assert _calls(gh_log)[1][-1] == (
+        f"{IMAGE_UPLOAD_URL}?name={name}&content_type={content_type}&repository_id=7"
+    )
+
+
+def test_image_upload_takes_the_image_extensions_that_attach_takes() -> None:
+    """The two actions accept one set of image files."""
+    assert tuple(scripts.IMAGE_CONTENT_TYPES) == attachments.IMAGE_EXTENSIONS
+
+
+def test_image_upload_encodes_a_name_whole(image: Path, gh_log: Path) -> None:
+    """A name's query characters, spaces, and gh's placeholders are all encoded."""
+    result = _upload(image, "a b&c#{owner}:name=é?.png")
+
+    assert result["exit_code"] == 0
+    assert _calls(gh_log)[1][-1] == (
+        f"{IMAGE_UPLOAD_URL}?name=a+b%26c%23%7Bowner%7D%3Aname%3D%C3%A9%3F.png"
+        "&content_type=image%2Fpng&repository_id=7"
+    )
+
+
+@pytest.mark.parametrize("prefix", ["ghp_", "github_pat_", "gho_", "ghu_"])
+def test_image_upload_accepts_each_kind_of_users_token(
+    image: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """Each prefix gh uploads with is accepted."""
+    monkeypatch.setenv("GH_TOKEN", f"{prefix}x")
+
+    assert _upload(image)["exit_code"] == 0
+
+
+@pytest.mark.parametrize(
+    ("token", "reason"),
+    [
+        ("ghs_x", NOT_A_USERS_TOKEN),
+        ("ghr_x", NOT_A_USERS_TOKEN),
+        ("x-ghp_x", NOT_A_USERS_TOKEN),
+        ("0123456789abcdef", NOT_A_USERS_TOKEN),
+        ("", "GH_TOKEN is not set"),
+        ("ghp_x\ny", "GH_TOKEN holds a character that is not visible ASCII"),
+    ],
+)
+def test_image_upload_refuses_a_token_that_is_not_a_users_before_the_name(
+    image: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gh_log: Path,
+    token: str,
+    reason: str,
+) -> None:
+    """The token is judged first, so a name that is no image's is not the reason."""
+    monkeypatch.setenv("GH_TOKEN", token)
+
+    result = _upload(image, "notes.txt")
+
+    assert result == _refusal(reason)
+    assert not gh_log.exists()
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "demo.mp4", "png", "shot.png.txt"])
+def test_image_upload_refuses_a_name_without_an_image_extension_before_the_size(
+    image: Path, gh_log: Path, name: str
+) -> None:
+    """The name is judged before the file, so an empty file is not the reason."""
+    image.write_bytes(b"")
+
+    result = _upload(image, name)
+
+    assert result == _refusal(
+        f"image_upload name '{name}' is not a png, jpg, jpeg, gif, or webp file"
+    )
+    assert not gh_log.exists()
+
+
+@pytest.mark.parametrize(
+    ("size", "fault"),
+    [(0, "is empty"), (IMAGE_SIZE_LIMIT + 1, "is over 10 MiB")],
+    ids=["empty", "one-byte-over"],
+)
+def test_image_upload_refuses_an_empty_or_oversized_image_before_gh_runs(
+    image: Path, gh_log: Path, size: int, fault: str
+) -> None:
+    """The size is judged before the read, by a reason that gives the name."""
+    os.truncate(image, size)
+
+    result = _upload(image)
+
+    assert result == _refusal(f"image_upload image 'shot.png' {fault}")
+    assert not gh_log.exists()
+
+
+def test_image_upload_accepts_an_image_at_the_size_limit(image: Path) -> None:
+    """An image of 10 MiB uploads."""
+    os.truncate(image, IMAGE_SIZE_LIMIT)
+
+    assert _upload(image)["exit_code"] == 0
+
+
+def test_image_upload_returns_a_failed_reads_result_and_uploads_nothing(
+    image: Path, gh_log: Path
+) -> None:
+    """A read that exits non-zero is the result."""
+    result = _upload(image, repo="o/missing")
+
+    assert result == {
+        "exit_code": 1,
+        "stdout": '{"data":{}}',
+        "stderr": "gh: Could not resolve to a Repository\n",
+    }
+    assert _calls(gh_log) == [_read_of_target("missing")]
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("no-id", "repository 'o/no-id' printed no ID and permission to check"),
+        (
+            "read-only",
+            "the token's user has READ on repository 'o/read-only', "
+            "and an upload needs write access",
+        ),
+    ],
+)
+def test_image_upload_refuses_a_repository_after_the_read_alone(
+    image: Path, gh_log: Path, name: str, reason: str
+) -> None:
+    """A read with no ID, or without write access, is refused before the upload."""
+    result = _upload(image, repo=f"o/{name}")
+
+    assert result == _refusal(reason)
+    assert _calls(gh_log) == [_read_of_target(name)]
+
+
+@pytest.mark.parametrize("permission", ["ADMIN", "MAINTAIN", "WRITE"])
+def test_writable_repository_id_returns_the_id_under_write_access(
+    permission: str,
+) -> None:
+    """Each permission that includes write gives the repository's ID."""
+    stdout = json.dumps({"databaseId": 7, "viewerPermission": permission})
+
+    assert scripts.writable_repository_id("o/n", stdout) == 7
+
+
+@pytest.mark.parametrize("permission", ["READ", "TRIAGE", "", "write"])
+def test_writable_repository_id_refuses_any_other_permission(permission: str) -> None:
+    """Any permission but the three is refused by name."""
+    stdout = json.dumps({"databaseId": 7, "viewerPermission": permission})
+
+    with pytest.raises(scripts.RefusalError) as refused:
+        scripts.writable_repository_id("o/n", stdout)
+
+    assert str(refused.value) == (
+        f"the token's user has {permission} on repository 'o/n', "
+        "and an upload needs write access"
+    )
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "",
+        "not json",
+        "[" * 100_000,
+        "null",
+        "[]",
+        '{"databaseId":7}',
+        '{"viewerPermission":"ADMIN"}',
+        *[
+            json.dumps({"databaseId": database_id, "viewerPermission": "ADMIN"})
+            for database_id in (0, -7, 7.0, "7", None, True)
+        ],
+        *[
+            json.dumps({"databaseId": 7, "viewerPermission": permission})
+            for permission in (None, 1, ["ADMIN"])
+        ],
+    ],
+)
+def test_writable_repository_id_refuses_a_read_without_an_id_and_a_permission(
+    stdout: str,
+) -> None:
+    """Anything but an object of a positive integer ID and a string is refused."""
+    with pytest.raises(
+        scripts.RefusalError,
+        match="^repository 'o/n' printed no ID and permission to check$",
+    ):
+        scripts.writable_repository_id("o/n", stdout)
+
+
+def test_image_upload_returns_githubs_answer_to_a_failed_upload(image: Path) -> None:
+    """The result holds gh's exit code, the answer, and a stderr that names name."""
+    result = _upload(image, "upload-fails.png")
+
+    assert result == {
+        "exit_code": 1,
+        "stdout": '{"message":"Validation Failed"}',
+        "stderr": "could not upload upload-fails.png: "
+        "gh: Validation Failed (HTTP 422)\n",
+    }
+
+
+def test_image_upload_fails_on_an_answer_without_an_asset_url(image: Path) -> None:
+    """A gh that exits 0 with no asset URL is exit 1, with the answer on stdout."""
+    result = _upload(image, "no-url.png")
+
+    assert result == {
+        "exit_code": 1,
+        "stdout": "{}",
+        "stderr": "could not upload no-url.png: GitHub's answer holds no asset URL\n",
+    }
+
+
+def test_asset_url_returns_the_url_of_an_uploaded_image() -> None:
+    """An answer whose url is an asset link gives that link."""
+    url = "https://github.com/user-attachments/assets/0a1B-2_c.d"
+
+    assert scripts.asset_url(json.dumps({"id": 1, "url": url})) == url
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "",
+        "<html>",
+        "[" * 100_000,
+        "null",
+        json.dumps([{"url": f"{ASSET_URL}1"}]),
+        "{}",
+        *[
+            json.dumps({"url": url})
+            for url in (
+                None,
+                1,
+                "",
+                "https://github.com/user-attachments/assets/",
+                f"{ASSET_URL}1/2",
+                f"{ASSET_URL}1?x=y",
+                f"{ASSET_URL}1)",
+                f"{ASSET_URL}é",
+                f"{ASSET_URL}1\n",
+                f" {ASSET_URL}1",
+                "http://github.com/user-attachments/assets/1",
+                "https://githubXcom/user-attachments/assets/1",
+                "https://github.com.evil.invalid/user-attachments/assets/1",
+                "https://github.com/user-attachments/files/1",
+            )
+        ],
+    ],
+)
+def test_asset_url_is_none_for_an_answer_that_holds_none(stdout: str) -> None:
+    """Anything but an object whose url is an asset link, whole, gives None."""
+    assert scripts.asset_url(stdout) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["shot.png", "upload-fails.png", "notes.txt"],
+    ids=["uploaded", "failed", "refused"],
+)
+def test_image_uploads_token_shows_in_no_result_and_no_argument(
+    image: Path, gh_log: Path, name: str
+) -> None:
+    """The token reaches gh through the environment alone."""
+    result = _upload(image, name)
+
+    logged = gh_log.read_text() if gh_log.exists() else ""
+    assert USER_TOKEN not in json.dumps(result) + logged
 
 
 def test_run_script_runs_the_named_action_on_its_json_input() -> None:

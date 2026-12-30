@@ -367,6 +367,34 @@
         "additionalProperties": false
       }
     },
+    "image_upload": {
+      "kind": "script",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"},
+          "image": {"type": "string"},
+          "name": {"type": "string", "pattern": "^[^/]+$"}
+        },
+        "required": ["repo", "image", "name"],
+        "additionalProperties": false
+      },
+      "upload_inputs": ["image"],
+      "credentials": [{"env": "GH_TOKEN"}],
+      "timeout": "10m",
+      "executable": "/plugin/bin/image_upload",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "exit_code": {"type": "integer"},
+          "stdout": {"type": "string"},
+          "stderr": {"type": "string"},
+          "url": {"type": "string"}
+        },
+        "required": ["exit_code", "stdout", "stderr"],
+        "additionalProperties": false
+      }
+    },
     "run_view": {
       "kind": "command",
       "input_schema": {

@@ -1,4 +1,8 @@
-"""The script actions: each reads its input as JSON and returns gh's result."""
+"""The script actions: each takes its JSON input and returns an exit code and streams.
+
+pr_create and pr_edit add the pull request that gh names, and image_upload adds
+the link of the image that it uploaded.
+"""
 
 import http.client
 import json
@@ -6,10 +10,12 @@ import os
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from email.message import Message
+from pathlib import Path
 from typing import IO, NotRequired, TypedDict
 
 from github_plugin import attachments, repos
@@ -37,6 +43,25 @@ PR_HEAD_JQ = (
     "{state, head_ref: .head.ref, head_sha: .head.sha, "
     "head_repo: .head.repo.full_name, base_repo: .base.repo.full_name}"
 )
+# The token types gh's own attachment upload accepts, and the permissions it
+# takes for write access.
+USER_TOKEN_PREFIXES = ("ghp_", "github_pat_", "gho_", "ghu_")
+WRITE_PERMISSIONS = ("ADMIN", "MAINTAIN", "WRITE")
+UPLOAD_TARGET_QUERY = (
+    "query UploadTarget($owner: String!, $name: String!) {"
+    " repository(owner: $owner, name: $name) { databaseId viewerPermission } }"
+)
+IMAGE_UPLOAD_URL = "https://uploads.github.com/user-attachments/assets"
+ASSET_URL = re.compile(r"https://github\.com/user-attachments/assets/[A-Za-z0-9._-]+")
+IMAGE_CONTENT_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+}
+MEBIBYTE = 1024 * 1024
+IMAGE_SIZE_LIMIT_MIB = 10
 
 
 class RefusalError(Exception):
@@ -56,6 +81,10 @@ class ScriptResult(TypedDict):
 class PullRequestResult(ScriptResult):
     pr_url: NotRequired[str]
     pr_number: NotRequired[int]
+
+
+class ImageUploadResult(ScriptResult):
+    url: NotRequired[str]
 
 
 class AttachEntry(TypedDict):
@@ -132,6 +161,14 @@ class PrMergeInput(TypedDict):
     repo: str
     pr_number: float
     head_sha: str
+
+
+class ImageUploadInput(TypedDict):
+    """image is the path at which the core mounts the uploaded file."""
+
+    repo: str
+    image: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -670,6 +707,182 @@ def pr_merge(arguments: PrMergeInput) -> ScriptResult:
     )
 
 
+def image_upload(arguments: ImageUploadInput) -> ImageUploadResult:
+    """Upload the image to the repository's attachments, and return its link as url.
+
+    The token, the name, and the file's size pass their checks before gh runs.
+    gh then reads the repository, and a read that fails is the result. The
+    stderr of an upload that fails names the image.
+
+    Raises:
+        RefusalError: GH_TOKEN is not a user's token, the name or the size
+            fails its check, or the read shows no repository that the token's
+            user can write to.
+    """
+    repo, image, name = arguments["repo"], arguments["image"], arguments["name"]
+    _check_user_token()
+    content_type = _image_content_type(name)
+    _check_image_size(image, name)
+    read = _read_upload_target(repo)
+    if read["exit_code"] != 0:
+        return {**read}
+    repository_id = writable_repository_id(repo, read["stdout"])
+    answer = _upload_image(image, name, content_type, repository_id)
+    url = asset_url(answer["stdout"]) if answer["exit_code"] == 0 else None
+    if url is None:
+        return {**_failed_upload(name, answer)}
+    return {"exit_code": 0, "stdout": "", "stderr": "", "url": url}
+
+
+def _check_user_token() -> None:
+    """Return if GH_TOKEN is of a type that GitHub takes an upload from.
+
+    Raises:
+        RefusalError: GH_TOKEN is unusable, or is not a user's token.
+    """
+    if not _token().startswith(USER_TOKEN_PREFIXES):
+        raise RefusalError(
+            f"{CREDENTIAL_ENV_NAME} is not a user's token, "
+            "and GitHub takes an image only from one"
+        )
+
+
+def _image_content_type(name: str) -> str:
+    """Return the content type that the extension of name, in any case, gives.
+
+    Raises:
+        RefusalError: name lacks an image's extension.
+    """
+    content_type = IMAGE_CONTENT_TYPES.get(Path(name).suffix.lower().removeprefix("."))
+    if content_type is None:
+        *others, last = IMAGE_CONTENT_TYPES
+        raise RefusalError(
+            f"image_upload name '{name}' is not a {', '.join(others)}, or {last} file"
+        )
+    return content_type
+
+
+def _check_image_size(image: str, name: str) -> None:
+    """Return if the file at image is not empty and is within the size limit.
+
+    gh judges the size of an attached file itself, but not that of gh api's
+    input.
+
+    Raises:
+        RefusalError: the file is empty or over the limit. The reason gives name.
+    """
+    size = Path(image).stat().st_size
+    if size == 0:
+        raise RefusalError(f"image_upload image '{name}' is empty")
+    if size > IMAGE_SIZE_LIMIT_MIB * MEBIBYTE:
+        raise RefusalError(
+            f"image_upload image '{name}' is over {IMAGE_SIZE_LIMIT_MIB} MiB"
+        )
+
+
+def _read_upload_target(repo: str) -> ScriptResult:
+    """Return gh's read of repo's numeric ID and of the user's permission on it."""
+    owner, _, name = repo.partition("/")
+    return run_gh(
+        [
+            "api",
+            "graphql",
+            "-f",
+            f"query={UPLOAD_TARGET_QUERY}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+            "--jq",
+            ".data.repository",
+        ]
+    )
+
+
+def writable_repository_id(repo: str, stdout: str) -> int:
+    """Return the ID that image_upload's read of repo printed.
+
+    Raises:
+        RefusalError: stdout is not a JSON object of a positive integer
+            databaseId and a string viewerPermission, or the permission gives
+            no write access.
+    """
+    reason = f"repository '{repo}' printed no ID and permission to check"
+    try:
+        fields = json.loads(stdout)
+    except (ValueError, RecursionError) as error:
+        raise RefusalError(reason) from error
+    match fields:
+        # JSON's true is an int in Python, and True is above 0.
+        case {
+            "databaseId": int(repository_id),
+            "viewerPermission": str(permission),
+        } if repository_id > 0 and repository_id is not True:
+            if permission in WRITE_PERMISSIONS:
+                return repository_id
+            raise RefusalError(
+                f"the token's user has {permission} on repository '{repo}', "
+                "and an upload needs write access"
+            )
+    raise RefusalError(reason)
+
+
+def _upload_image(
+    image: str, name: str, content_type: str, repository_id: int
+) -> ScriptResult:
+    """Return gh's result for the upload of the file at image, as name.
+
+    The request is the one gh's own attachment upload sends. The query is
+    encoded whole, because gh replaces a placeholder such as {owner} in the
+    argument.
+    """
+    query = urllib.parse.urlencode(
+        {
+            "name": name,
+            "content_type": content_type,
+            "repository_id": repository_id,
+        }
+    )
+    return run_gh(
+        [
+            "api",
+            "-X",
+            "POST",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "Content-Type: application/octet-stream",
+            "--input",
+            image,
+            f"{IMAGE_UPLOAD_URL}?{query}",
+        ]
+    )
+
+
+def asset_url(stdout: str) -> str | None:
+    """Return the asset link in GitHub's answer to an upload, or None without one."""
+    try:
+        answer = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return None
+    match answer:
+        case {"url": str(url)} if ASSET_URL.fullmatch(url):
+            return url
+    return None
+
+
+def _failed_upload(name: str, answer: ScriptResult) -> ScriptResult:
+    """Return the result for the image name, whose upload's answer gave no link."""
+    reason = answer["stderr"]
+    if answer["exit_code"] == 0:
+        reason = "GitHub's answer holds no asset URL\n"
+    return {
+        "exit_code": answer["exit_code"] or 1,
+        "stdout": answer["stdout"],
+        "stderr": f"could not upload {name}: {reason}",
+    }
+
+
 def pr_close(arguments: CloseInput) -> ScriptResult:
     """Close a pull request, with comment when it is not empty.
 
@@ -699,6 +912,7 @@ ACTIONS: Mapping[str, Callable[..., ScriptResult]] = {
     "tag_create": tag_create,
     "run_rerun": run_rerun,
     "pr_merge": pr_merge,
+    "image_upload": image_upload,
 }
 
 

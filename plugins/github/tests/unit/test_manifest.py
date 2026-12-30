@@ -34,6 +34,7 @@ MANIFEST_ACTIONS = {
     "tag_create",
     "run_rerun",
     "pr_merge",
+    "image_upload",
 }
 GH_TOKEN = (EnvMount(env="GH_TOKEN"),)
 MINUTE = timedelta(seconds=60)
@@ -72,6 +73,8 @@ ATTACH_PROPERTY = {
         "additionalProperties": False,
     },
 }
+FILE_NAME_PROPERTY = {"type": "string", "pattern": "^[^/]+$"}
+UPLOAD_ID = "upl_" + "a" * 22
 # Each command action's argv, which starts gh-cage, and its parameters in order.
 COMMAND_ACTIONS: dict[str, tuple[tuple[str, ...], tuple[Parameter, ...]]] = {
     "pr_list": (
@@ -101,6 +104,7 @@ SCRIPT_TIMEOUTS = {
     "tag_create": MINUTE,
     "run_rerun": MINUTE,
     "pr_merge": MINUTE,
+    "image_upload": timedelta(minutes=10),
 }
 SCRIPT_OUTPUT_SCHEMA = {
     "type": "object",
@@ -124,10 +128,23 @@ PULL_REQUEST_OUTPUT_SCHEMA = {
     "required": ["exit_code", "stdout", "stderr"],
     "additionalProperties": False,
 }
-# pr_create and pr_edit add the pull request their stdout names.
+IMAGE_UPLOAD_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "exit_code": {"type": "integer"},
+        "stdout": {"type": "string"},
+        "stderr": {"type": "string"},
+        "url": {"type": "string"},
+    },
+    "required": ["exit_code", "stdout", "stderr"],
+    "additionalProperties": False,
+}
+# pr_create and pr_edit add the pull request their stdout names, and
+# image_upload adds the uploaded image's link.
 OUTPUT_SCHEMAS = dict.fromkeys(SCRIPT_TIMEOUTS, SCRIPT_OUTPUT_SCHEMA) | {
     "pr_create": PULL_REQUEST_OUTPUT_SCHEMA,
     "pr_edit": PULL_REQUEST_OUTPUT_SCHEMA,
+    "image_upload": IMAGE_UPLOAD_OUTPUT_SCHEMA,
 }
 # Each action's input properties, and the properties it requires.
 INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
@@ -215,6 +232,14 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
             "head_sha": SHA_PROPERTY,
         },
         {"repo", "pr_number", "head_sha"},
+    ),
+    "image_upload": (
+        {
+            "repo": REPO_PROPERTY,
+            "image": TEXT_PROPERTY,
+            "name": FILE_NAME_PROPERTY,
+        },
+        {"repo", "image", "name"},
     ),
     "run_view": (
         {
@@ -595,6 +620,41 @@ def test_attach_accepts_fifty_entries_with_alt(
     validate_input(
         manifest.actions[name], {"repo": "o/n", **arguments, "attach": attach}
     )
+
+
+@pytest.mark.parametrize("name", sorted(SCRIPT_TIMEOUTS))
+def test_only_image_upload_takes_an_upload(manifest: Manifest, name: str) -> None:
+    """The image_upload action takes its image as an upload; no other takes one."""
+    action = manifest.actions[name]
+
+    assert isinstance(action, ScriptAction)
+    assert action.upload_inputs == (("image",) if name == "image_upload" else ())
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"name": "x.png"},
+        {"image": UPLOAD_ID},
+        {"image": UPLOAD_ID, "name": ""},
+        {"image": UPLOAD_ID, "name": "shots/x.png"},
+        {"image": UPLOAD_ID, "name": "x.png", "pr_number": 5},
+    ],
+    ids=["no-image", "no-name", "empty-name", "slash-in-name", "unknown-member"],
+)
+def test_image_upload_refuses_an_input_outside_its_schema(
+    manifest: Manifest, arguments: dict[str, object]
+) -> None:
+    """A missing image or name, an empty name, a '/' in it, or a stray member fails."""
+    with pytest.raises(InputError):
+        validate_input(manifest.actions["image_upload"], {"repo": "o/n", **arguments})
+
+
+def test_image_upload_accepts_a_name_with_spaces_and_a_hash(manifest: Manifest) -> None:
+    """A name passes with any character but a '/'."""
+    arguments = {"repo": "o/n", "image": UPLOAD_ID, "name": "a b & {owner}#é.PNG"}
+
+    validate_input(manifest.actions["image_upload"], arguments)
 
 
 def test_dockerfile_links_each_script_action(manifest: Manifest) -> None:

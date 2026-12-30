@@ -8,7 +8,7 @@ import pytest
 from agent_proxy.config import Root
 from agent_proxy.egress import CageNetwork
 from docker.models.containers import Container
-from harness import GITHUB_TOKEN, FakeApiLog, RunAction
+from harness import GITHUB_TOKEN, UPLOAD_ID, FakeApiLog, RunAction
 
 FAILED_STEP_LOG = (
     "build\ttest\t2026-01-01T00:00:00.0000000Z FAILED: expected 1, got 2\n"
@@ -50,6 +50,7 @@ LOOKUP_HELD_SECONDS = 30
 REST_REPOSITORY = re.compile(r"^[A-Z]+ /repos/(?P<owner>[^/]+)/(?P<name>[^/]+)")
 
 type EditWithAttachments = Callable[[str, Sequence[str]], Mapping[str, object]]
+type UploadImage = Callable[[bytes, str], Mapping[str, object]]
 
 
 @pytest.fixture
@@ -769,3 +770,116 @@ def test_a_file_swapped_during_the_lookup_still_uploads_the_planted_bytes(
     ]
     assert uploaded == [PLANTED_TEXT]
     assert outcome.content["exit_code"] == 0
+
+
+@pytest.fixture
+def upload_image(
+    run_action: RunAction,
+    plugin_image: str,
+    fake_api_network: str,
+    fake_api_ca: Path,
+    tmp_path: Path,
+) -> UploadImage:
+    """A runner of image_upload on o/n through the pinned gh against the fake.
+
+    It takes the image's bytes and its name, and returns the action's result.
+    The cage's one root is the fake CA's directory, read-only.
+    """
+    network = CageNetwork(
+        name=fake_api_network, environment={"SSL_CERT_FILE": str(fake_api_ca)}
+    )
+    uploaded_file = tmp_path / UPLOAD_ID
+
+    def upload(image: bytes, name: str) -> Mapping[str, object]:
+        uploaded_file.write_bytes(image)
+        outcome = run_action(
+            "image_upload",
+            {"repo": "o/n", "image": UPLOAD_ID, "name": name},
+            image=plugin_image,
+            roots=[Root(path=str(fake_api_ca.parent), mode="ro")],
+            network=network,
+            env=LISTED,
+            uploads={"image": str(uploaded_file)},
+        )
+        return outcome.content
+
+    return upload
+
+
+def test_image_upload_uploads_the_image_and_returns_its_url(
+    upload_image: UploadImage, fake_api_log: FakeApiLog
+) -> None:
+    """The pinned gh reads the repository, then uploads the mounted file's bytes."""
+    result = upload_image(b"not really an image", "demo.png")
+
+    uploaded = [
+        entry["upload_bytes"] for entry in fake_api_log() if "upload_bytes" in entry
+    ]
+    assert result == {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "url": f"{ASSET_URL}demo.png",
+    }
+    assert requests_logged(fake_api_log) == [
+        "POST /graphql",
+        "POST /user-attachments/assets",
+    ]
+    assert uploaded == ["not really an image"]
+
+
+def test_image_upload_returns_githubs_answer_to_an_upload_it_refuses(
+    upload_image: UploadImage,
+) -> None:
+    """The pinned gh prints the fake's 422 on stdout, and the status on stderr."""
+    result = upload_image(b"not really an image", "upload-fails.png")
+
+    assert result == {
+        "exit_code": 1,
+        "stdout": '{"message": "Validation Failed"}',
+        "stderr": (
+            "could not upload upload-fails.png: gh: Validation Failed (HTTP 422)\n"
+        ),
+    }
+
+
+def test_image_upload_sends_the_request_that_attach_sends(
+    upload_image: UploadImage,
+    edit_with_attachments: EditWithAttachments,
+    fake_api_log: FakeApiLog,
+    media_dir: Path,
+) -> None:
+    """The pinned gh's own attachment upload and image_upload send one request.
+
+    The fake logs the decoded query, the body, and the headers that say who
+    sends what. The name holds what a query must encode and a placeholder that
+    gh api fills in when it stands bare in the path argument.
+    """
+    name = "demo & {owner}+é.PNG"
+    image = bytes(range(256))
+    (media_dir / name).write_bytes(image)
+
+    edited = edit_with_attachments("b", [name])
+    uploaded = upload_image(image, name)
+
+    by_attach, by_image_upload = [
+        entry["upload_request"] for entry in fake_api_log() if "upload_request" in entry
+    ]
+    assert (edited["exit_code"], uploaded["exit_code"]) == (0, 0)
+    assert by_image_upload == by_attach
+    assert by_image_upload == {
+        "query": {
+            "name": [name],
+            "content_type": ["image/png"],
+            "repository_id": ["1"],
+        },
+        "body": image.hex(),
+        "headers": {
+            "Host": "uploads.github.com",
+            "Authorization": f"token {GITHUB_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "256",
+            "Transfer-Encoding": None,
+        },
+    }

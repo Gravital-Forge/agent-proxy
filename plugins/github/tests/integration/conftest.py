@@ -179,6 +179,7 @@ def run_action(
         roots: Sequence[Root] = (),
         network: CageNetwork | None = None,
         env: Mapping[str, str] | None = None,
+        uploads: Mapping[str, str] | None = None,
     ) -> Outcome:
         grant = Grant(
             roots=list(roots),
@@ -196,6 +197,7 @@ def run_action(
                 network=network or CageNetwork(name=cage_network, environment={}),
                 overflow_dir=str(overflow_dir),
                 max_cages=MAX_CAGES,
+                uploads=uploads or {},
             )
         )
 

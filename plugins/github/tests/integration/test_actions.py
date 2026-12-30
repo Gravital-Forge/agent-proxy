@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from agent_proxy.config import Root
 from agent_proxy.egress import CageNetwork
-from harness import GITHUB_TOKEN, RunAction
+from harness import GITHUB_TOKEN, UPLOAD_ID, RunAction
 
 CHECKS_7 = (
     "build\tfail\t1m\thttps://github.com/o/n/actions/runs/101/job/1\t\n"
@@ -519,3 +519,51 @@ def test_an_attach_path_outside_the_cages_roots_is_refused(
         ),
     }
     assert not stub_log.exists()
+
+
+@pytest.fixture
+def uploaded_image(tmp_path: Path) -> Path:
+    """The host path of an uploaded file, named by its ID as the core stores it."""
+    path = tmp_path / UPLOAD_ID
+    path.write_bytes(b"image")
+    return path
+
+
+def test_image_upload_returns_the_link_of_the_image_the_stub_took(
+    run_action: RunAction, uploaded_image: Path
+) -> None:
+    """The image_upload action takes an upload, in a cage with no root."""
+    outcome = run_action(
+        "image_upload",
+        {"repo": "o/n", "image": UPLOAD_ID, "name": "one.png"},
+        env=LISTED,
+        uploads={"image": str(uploaded_image)},
+    )
+
+    assert outcome.content == {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "url": "https://github.com/user-attachments/assets/fake-one.png",
+    }
+
+
+def test_image_upload_refuses_a_name_that_is_no_images(
+    run_action: RunAction, uploaded_image: Path
+) -> None:
+    """A refusal holds no url, and the core takes it as the action's result."""
+    outcome = run_action(
+        "image_upload",
+        {"repo": "o/n", "image": UPLOAD_ID, "name": "notes.txt"},
+        env=LISTED,
+        uploads={"image": str(uploaded_image)},
+    )
+
+    assert outcome.content == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            "github plugin refused: image_upload name 'notes.txt' "
+            "is not a png, jpg, jpeg, gif, or webp file\n"
+        ),
+    }

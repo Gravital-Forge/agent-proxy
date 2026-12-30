@@ -244,6 +244,32 @@ ID or the store. For example, an action whose `upload_inputs` is `["file"]` read
 - An upload input that the call leaves out gets no mount and no path.
 - A delete of the upload while the call runs leaves the file readable until the cage ends.
 
+### Choosing how an action takes a file
+
+A [script action](#a-script-action) can read a file from an upload, or from one of its grant's
+roots. A command action or a provider action cannot take an upload. When the action does not
+otherwise need the agent's directory, prefer an upload, and so a script action:
+
+- The cage sees that one file, and nothing else of the agent's.
+- The agent can run on another machine, because it sends the file to a URL.
+- The script needs no check that a path stays inside a root.
+
+Read from a root when the action works on the directory itself, as the git plugin's actions work on
+a checkout.
+
+An upload shapes the action's input:
+
+- Each upload input takes one file, and an array of upload IDs is not supported. So an action that
+  takes any number of files takes one in each call.
+- The mounted file has the input's name, not the agent's file name. When the action needs the file's
+  name or type, take it as an input of its own.
+- The instance's config must set `uploads_enabled`, and `max_upload_size` caps the file, as
+  [The config file](reference.md#the-config-file) gives.
+
+The github plugin's `image_upload` is an example. It takes one image as the upload input `image`,
+and the image's file name as the input `name`, as
+[Image uploads](../plugins/github/README.md#image-uploads) in its README gives.
+
 ## Checking a manifest
 
 Build the image, then check it from `core/agent-proxy/`:

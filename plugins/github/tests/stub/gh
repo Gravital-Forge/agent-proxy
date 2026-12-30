@@ -3,8 +3,10 @@
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs
 
 CHECKS_7 = (
     "build\tfail\t1m\thttps://github.com/o/n/actions/runs/101/job/1\t\n"
@@ -18,6 +20,32 @@ PR_HEAD_JQ = (
     "head_repo: .head.repo.full_name, base_repo: .base.repo.full_name}"
 )
 REVIEWED_SHA = "0123456789abcdef0123456789abcdef01234567"
+UPLOAD_TARGET_QUERY = (
+    "query UploadTarget($owner: String!, $name: String!) {"
+    " repository(owner: $owner, name: $name) { databaseId viewerPermission } }"
+)
+IMAGE_UPLOAD_URL = "https://uploads.github.com/user-attachments/assets"
+ASSET_URL_PREFIX = "https://github.com/user-attachments/assets/"
+FAILED_IMAGE_ANSWER = '{"message":"Validation Failed"}'
+
+
+def _upload_target_read(
+    name: str, answer: tuple[int, str, str]
+) -> tuple[tuple[str, ...], tuple[int, str, str]]:
+    """Return the argv of image_upload's read of repository o/name, and answer."""
+    argv = (
+        "api",
+        "graphql",
+        "-f",
+        f"query={UPLOAD_TARGET_QUERY}",
+        "-f",
+        "owner=o",
+        "-f",
+        f"name={name}",
+        "--jq",
+        ".data.repository",
+    )
+    return argv, answer
 
 
 def _pull_request_read(
@@ -59,6 +87,16 @@ ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
                 40, head_ref="task/x", head_sha="f" * 40, head_repo="f/n"
             ),
             _pull_request_read(41, head_ref="task/x", head_sha="f" * 40),
+            _upload_target_read(
+                "n", (0, '{"databaseId":7,"viewerPermission":"WRITE"}\n', "")
+            ),
+            _upload_target_read(
+                "read-only", (0, '{"databaseId":7,"viewerPermission":"READ"}\n', "")
+            ),
+            _upload_target_read("no-id", (0, "null\n", "")),
+            _upload_target_read(
+                "missing", (1, '{"data":{}}', "gh: Could not resolve to a Repository\n")
+            ),
         ]
     ),
     ("api", "--jq", PR_HEAD_JQ, "repos/o/n/pulls/37"): (1, "", "HTTP 404: Not Found\n"),
@@ -104,13 +142,30 @@ def _failed_upload(argv: list[str]) -> tuple[int, str, str] | None:
     return None
 
 
+def _image_upload(argv: list[str]) -> tuple[int, str, str] | None:
+    """Return gh's answer to an image_upload request, or None for another call.
+
+    upload-fails.png gets GitHub's 422, and no-url.png an answer without a url.
+    """
+    url, _, query = argv[-1].partition("?")
+    if url != IMAGE_UPLOAD_URL:
+        return None
+    (name,) = parse_qs(query)["name"]
+    if name == UPLOAD_FAILS_NAME:
+        return 1, FAILED_IMAGE_ANSWER, "gh: Validation Failed (HTTP 422)\n"
+    if name == "no-url.png":
+        return 0, "{}", ""
+    asset_id = f"fake-{re.sub('[^A-Za-z0-9._-]', '-', name)}"
+    return 0, json.dumps({"id": 1, "url": ASSET_URL_PREFIX + asset_id}), ""
+
+
 def main(argv: list[str]) -> int:
     """Log argv, write its canned answer or an echo of it, and return the exit code."""
     log = os.environ.get("GH_STUB_LOG")
     if log is not None:
         with Path(log).open("a") as stream:
             stream.write(json.dumps(argv, separators=(",", ":")) + "\n")
-    answer = _failed_upload(argv) or ANSWERS.get(tuple(argv))
+    answer = _failed_upload(argv) or _image_upload(argv) or ANSWERS.get(tuple(argv))
     if answer is None:
         echo = {"argv": argv, "gh_token": os.environ.get("GH_TOKEN")}
         print(json.dumps(echo, separators=(",", ":")))
