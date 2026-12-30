@@ -265,6 +265,10 @@ An upload shapes the action's input:
 - The instance's config must set `uploads_enabled`, and `max_upload_size` caps the file, as
   [The config file](reference.md#the-config-file) gives.
 
+The github plugin's `image_upload` is an example. It takes one image as the upload input `image`,
+and the image's file name as the input `name`, as
+[Image uploads](../plugins/github/README.md#image-uploads) in its README gives.
+
 ## Checking a manifest
 
 Build the image, then check it from `core/agent-proxy/`:

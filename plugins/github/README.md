@@ -19,7 +19,9 @@ as for `pr_list`, `run_view`, and `run_list`. [The repository list](#the-reposit
 `gh-cage` does. The others are script actions, because each does more than that:
 
 - It runs more than one gh command, as `pr_fetch`, `run_rerun`, `pr_merge`, and `image_upload` do.
-- It checks local files before gh uploads them, as `image_upload` does, and as `pr_create` and
+- It takes a file that the caller uploads to agent-proxy, as `image_upload` does. A command action
+  takes none.
+- It checks a file before gh sends it to GitHub, as `image_upload` does, and as `pr_create` and
   `pr_edit` do with `attach`.
 - It reads a job's log URL from GitHub's API itself, as `pr_checks` and `job_log_url` do.
   [Job log URLs](#job-log-urls) gives why gh cannot.
@@ -44,10 +46,9 @@ that begins with `-`.
 Every action takes a required `repo`, the GitHub repository as `owner/name`. It passes `repo` to gh
 as `--repo`, builds an API path from it, or, for `image_upload`, names it in a GraphQL query. None
 of these needs a checkout. So a grant of the plugin has `roots: []`, because a cage with no roots
-reaches less than one that mounts the agent's tree. Two grants are the exceptions, because each
-mounts a root that holds the files to upload: a grant of `pr_create` or `pr_edit` that allows
-`attach`, as [the grant for attachments](#the-grant) gives, and a grant of `image_upload`, as
-[The grant for image uploads](#the-grant-for-image-uploads) gives.
+reaches less than one that mounts the agent's tree. The one exception is a grant of `pr_create` or
+`pr_edit` that allows `attach`: it mounts a root that holds the files to upload, as
+[the grant for attachments](#the-grant) gives.
 
 The input schema takes an owner of letters, digits, and `-` that begins with a letter or a digit,
 then one slash, then a name of letters, digits, `_`, `.`, and `-` that is not only dots. So each API
@@ -103,7 +104,7 @@ replaces itself with gh on the same argv, `--repo` kept.
 which the pull request only reads.
 
 No action runs git inside a repository, so nothing inside the plugin gets past the check. A root
-that `attach` or `image_upload` needs supplies only the files that gh uploads.
+that `attach` needs supplies only the files that gh uploads.
 
 ### What an action returns
 
@@ -118,7 +119,7 @@ for `pr_create` and `pr_edit` with `attach`, where the script replaces each priv
 [Tags](#tags) gives what each prints. `run_rerun` returns a failed read's result or the re-run's
 result unchanged, and otherwise refuses, as [Re-runs](#re-runs) gives. `pr_merge` likewise returns a
 failed read's result or the merge's result unchanged, as [Merges](#merges) gives. `image_upload`
-sums up more than one gh command in its result, and adds the member `images` to every result, as
+sums up its gh commands in its result, and adds the member `url` when the image uploaded, as
 [What an image upload returns](#what-an-image-upload-returns) gives.
 
 `pr_create` and `pr_edit` add two members when the last non-empty line of gh's stdout is a pull
@@ -339,9 +340,9 @@ refuses as its own exit. The plugin refuses these:
   branch that `GITHUB_MERGE_HEAD_PREFIXES` does not cover.
 - `pr_merge` reads a pull request whose head commit is not `head_sha`.
 - `pr_merge` reads output that is not a pull request's head: gh prints no head to check.
-- `image_upload` runs while `GH_TOKEN` is not a user's token, or the roots or an image fails a
-  check. [What `image_upload` refuses](#what-image_upload-refuses) gives each reason, for this
-  refusal and for the next, and the order of the checks.
+- `image_upload` runs while `GH_TOKEN` is not a user's token, or its `name` or the image's size
+  fails a check. [What `image_upload` refuses](#what-image_upload-refuses) gives each reason, for
+  this refusal and for the next, and the order of the checks.
 - `image_upload` reads a repository that the token's user cannot write to, or gh prints no ID and
   permission for it.
 
@@ -362,9 +363,11 @@ calls fail it:
 - `attach` is not in the form [The `attach` input](#the-attach-input) gives: it is empty or holds
   more than 50 entries, or an entry lacks `path`, has a `path` that does not begin with `/`, has a
   `#` in `path` or in `alt`, or has a member other than these two.
-- `image_upload`'s `images` is not in the form [The `images` input](#the-images-input) gives: it is
-  missing, is empty, or holds more than 50 entries, or an entry lacks `path`, has a `path` that does
-  not begin with `/`, or has another member.
+- `image_upload`'s `image` or `name` is missing, or its `name` is empty or holds a `/`.
+
+The core also refuses an `image_upload` call before a cage starts when `image` is not a live upload
+of the calling token that holds a file, as [Refusals](../../docs/reference.md#refusals) in its
+reference gives.
 
 ### Output past the cap
 
@@ -532,44 +535,45 @@ follow the organization's plan.
 
 ## Image uploads
 
-`image_upload` uploads images to GitHub and returns a link to each. It creates, edits, and comments
-on nothing. GitHub takes an upload only from a user's token, never from an app's. So a grant of this
-action can hold a user's token for uploads alone. The caller can then show the images in a comment
+`image_upload` sends one image to GitHub and returns a link to it. It creates, edits, and comments
+on nothing. GitHub takes an image only from a user's token, never from an app's. So a grant of this
+action can hold a user's token for uploads alone. The caller can then show the image in a comment
 that it posts with `pr_reply`, whose grant holds another token.
 
-GitHub decides who can open a link: whoever it lets read the repository can see the image. An upload
-cannot be undone or deleted.
+GitHub decides who can open a link: whoever it lets read the repository can see the image. An image
+that is on GitHub stays there, because nobody can undo the upload or delete the image.
 
-The script opens and checks every image before gh runs, and holds each open until it exits. gh
-uploads the open file, so a later change to what the agent's name leads to does not change what
-uploads. Then the script runs these gh commands:
+The cage mounts the one file that the caller uploaded to agent-proxy, and nothing else of the
+agent's. The script checks the call, and runs these gh commands:
 
-1. `gh api graphql` reads the repository's numeric ID, which the upload names, and the permission of
-   the token's user on it.
-2. For each image, in order, `gh api -X POST` sends the file to `uploads.github.com`, as gh's own
-   `--attach` does. The upload takes its name from the base name of the entry's `path`, and its
-   content type from that path's extension. The first image that fails ends the call, and no later
-   image uploads.
+1. `gh api graphql` reads the repository's numeric ID, which the upload to GitHub names, and the
+   permission of the token's user on it.
+2. `gh api -X POST` sends the file to `uploads.github.com`, as gh's own `--attach` does. GitHub gets
+   the call's `name` as the image's name, and a content type that follows from the extension of
+   `name`.
 
-### The `images` input
+### The `image` and `name` inputs
 
-`image_upload` takes `repo`, as [The `repo` input](#the-repo-input) gives, and a required `images`,
-an array of 1 to 50 objects. It refuses any other member. Each object holds one member, `path`: the
-image's absolute path, as the agent sees it on the host. The grant's root mounts the file at the
-same path in the cage. The path begins with `/`, and it may hold a `#`, which `attach` refuses.
+`image_upload` takes `repo`, as [The `repo` input](#the-repo-input) gives, and two more required
+members. It refuses any other member.
 
-Each file is a png, jpg, jpeg, gif, or webp image, holds at least one byte, and is at most 10 MiB. A
-video is refused. GitHub's own limits apply after these.
+- `image` is the ID of an upload that holds the image. [Uploads](../../docs/architecture.md#uploads)
+  gives how the caller creates the upload and sends the file to it.
+- `name` is the file name that GitHub gets, such as `settings-page.png`. An upload keeps no file
+  name, so the call gives one. It is not empty, and it holds no `/`.
 
-The action does not check for a file that one call names twice. Such a file uploads twice, the
-result's `images` holds a link for each copy, and nobody can delete either copy.
+The image is a png, jpg, jpeg, gif, or webp file, as the extension of `name` says. It holds at least
+one byte, and is at most 10 MiB. A video is refused. GitHub's own limits apply after these.
+
+Once the caller needs the upload no more, it deletes it with `agent-proxy_upload_delete`. That
+removes agent-proxy's copy alone, and the image on GitHub stays.
 
 ### What `image_upload` refuses
 
 The script checks a call in the order below, and the first check that fails refuses the call, as
-[Refusals](#refusals) gives. Below each check are the reasons it refuses with. No image uploads
-until every check passes. `GITHUB_PR_ATTACHMENTS` has no say here: a grant of the action is what
-turns it on.
+[Refusals](#refusals) gives. Below each check are the reasons it refuses with. Nothing reaches
+GitHub's upload host until every check passes. `GITHUB_PR_ATTACHMENTS` has no say here: a grant of
+the action is what turns it on.
 
 1. `repo` is on the list. [The repository list](#the-repository-list) gives this check, which every
    action shares.
@@ -578,20 +582,11 @@ turns it on.
    - `GH_TOKEN is not set`
    - `GH_TOKEN holds a character that is not visible ASCII`
    - `GH_TOKEN is not a user's token, and GitHub takes an image only from one`
-3. The core passed the grant's roots.
-   - `image_upload needs the grant's roots: AGENT_PROXY_ROOTS is not set`
-   - `AGENT_PROXY_ROOTS must be a JSON array of absolute paths, got '<value>'`
-4. Each image, in the input's order, passes these checks in turn. `<path>` is the entry's `path` as
-   given. The first three judge each path alone, by these rules from
-   [What `attach` refuses](#what-attach-refuses): the real path and the opened file's path lie below
-   a root, the path opens as a regular file, and the extension of the path as given and of the
-   opened file's path, compared lowercase, is an accepted one. Only the image types are accepted
-   here.
-   - `image_upload path '<path>' resolves outside the grant's roots`
-   - `image_upload path '<path>' is not a regular file`
-   - `image_upload path '<path>' is not a png, jpg, jpeg, gif, or webp file`
-   - `image_upload path '<path>' is empty`
-   - `image_upload path '<path>' is over 10 MiB`
+3. `name` ends in an accepted extension, compared lowercase. `<name>` is `name` as given.
+   - `image_upload name '<name>' is not a png, jpg, jpeg, gif, or webp file`
+4. The file's size is within the limits.
+   - `image_upload image '<name>' is empty`
+   - `image_upload image '<name>' is over 10 MiB`
 5. gh's read of the repository prints an ID and a permission, and the permission is `ADMIN`,
    `MAINTAIN`, or `WRITE`. `<permission>` is the one it printed. A read that fails is no refusal:
    its result is the action's result.
@@ -604,44 +599,37 @@ gives GitHub's status.
 
 ### What an image upload returns
 
-Every result the script prints holds `exit_code`, `stdout`, `stderr`, and `images`. `images` has one
-object for each image that uploaded, in the input's order: `path`, the entry's `path` as given, and
-`url`, its link, `https://github.com/user-attachments/assets/<id>`. A call ends in one of these
-ways:
+Every result the script prints holds `exit_code`, `stdout`, and `stderr`. It also holds `url`, the
+image's link, `https://github.com/user-attachments/assets/<id>`, exactly when the image uploaded. A
+call ends in one of these ways:
 
-- **All uploaded.** `exit_code` is 0, `images` holds every image, and `stdout` and `stderr` are
-  empty.
-- **An upload failed.** `images` holds the images before the one that failed, so it is empty when
-  the first one failed. `exit_code` is gh's, and `stdout` is GitHub's answer for the failed image.
-  `stderr` is `could not upload <path>: `, then gh's error. When gh exits 0 and the answer holds no
-  asset link, `exit_code` is 1 and `stderr` is
-  `could not upload <path>: GitHub's answer holds no asset URL`.
-- **The repository read failed.** `exit_code`, `stdout`, and `stderr` are gh's, and `images` is
-  empty.
-- **Refused.** `exit_code` is 2, `stderr` gives the reason, and `images` is empty.
+- **Uploaded.** `exit_code` is 0, `url` is the link, and `stdout` and `stderr` are empty.
+- **The upload failed.** `exit_code` is gh's, and `stdout` is GitHub's answer. `stderr` is
+  `could not upload <name>: `, then gh's error. When gh exits 0 and the answer holds no asset link,
+  `exit_code` is 1 and `stderr` is `could not upload <name>: GitHub's answer holds no asset URL`.
+- **The repository read failed.** `exit_code`, `stdout`, and `stderr` are gh's.
+- **Refused.** `exit_code` is 2, and `stderr` gives the reason.
 - **Timed out.** The script prints its result only at its end. A call that passes its timeout, which
   is `10m` unless the grant sets another, returns the core's refusal, as
-  [Refusals](../../docs/reference.md#refusals) in its reference gives. That refusal holds no
-  `images`, even when some images had uploaded, and nothing lists those.
+  [Refusals](../../docs/reference.md#refusals) in its reference gives. That refusal holds no `url`,
+  even when the image had uploaded.
 
-The caller's rules:
-
-- After a failed upload, keep the links in `images`, and call again with only the images that
-  `images` does not hold. A second upload of the same file leaves a second copy that nobody can
-  delete.
-- When the images are large or the connection is slow, send fewer in each call, so that no call
-  reaches the timeout.
+So a call that timed out may still have put the image on GitHub. A second call then leaves a second
+copy, and nobody can delete either one.
 
 ### The grant for image uploads
 
 A grant of `image_upload` needs these members. [A grant](#a-grant) shows one.
 
-- `roots`: a root that holds every image. Mode `ro` suffices. A grant with `roots: []` refuses every
-  call with the outside-the-roots reason.
+- `roots`: `[]`, because the core mounts the uploaded file itself.
 - `domains`: `api.github.com` and `uploads.github.com`, as [Egress](#egress) gives.
 - `credentials`: a user's token as `GH_TOKEN`, of a type that [The grant](#the-grant) for
   attachments names, with write access to the repository. An app's installation token is refused.
 - `env`: `GITHUB_REPOS`, as for every grant of the plugin.
+
+The instance's config also sets `uploads_enabled: true`, and a `max_upload_size` of at least the
+largest image that a caller sends. [The config file](../../docs/reference.md#the-config-file) gives
+both fields, and the default size.
 
 ## In the cage
 
@@ -700,6 +688,7 @@ A config pins the plugin's image as `github`, and grants each action under `gith
 form the core's reference gives under [The config file](../../docs/reference.md#the-config-file):
 
 ```yaml
+uploads_enabled: true
 scopes:
   dev-agent:
     grants:
@@ -732,7 +721,7 @@ scopes:
           GITHUB_MERGE_HEAD_PREFIXES: "release/"
           GITHUB_MERGE_METHOD: "squash"
       github.image_upload:
-        roots: [{path: /home/agent-01/Projects/example-repo, mode: ro}]
+        roots: []
         domains: [api.github.com, uploads.github.com]
         credentials: {github-upload-token: {env: GH_TOKEN}}
         env: {GITHUB_REPOS: "example-org/example-repo"}
@@ -749,7 +738,7 @@ The `pr_create` grant allows `attach`: its root holds the files to upload, and i
 `uploads.github.com`. [The grant for attachments](#the-grant) gives what each member is for.
 
 The `image_upload` grant holds a user's token as a credential of its own, `github-upload-token`, so
-the scope's other actions can run under another token.
+the scope's other actions can run under another token. It is the grant that needs `uploads_enabled`.
 [The grant for image uploads](#the-grant-for-image-uploads) gives what each member is for.
 
 [Egress](#egress) gives the hosts a grant must add for `run_view` with `log_failed`.
@@ -757,9 +746,9 @@ the scope's other actions can run under another token.
 ## Layout
 
 - `scripts/github_plugin/` is the module. `scripts.py` holds the script actions, `attachments.py`
-  holds the checks of the files that `attach` and `image_upload` take and builds the private paths
-  of `attach`, `repos.py` holds the repository list, `cage.py` holds the `gh-cage` wrapper, and
-  `entry.py` runs the wrapper or the script action that the executable's name names.
+  holds the checks of `attach` and builds its private paths, `repos.py` holds the repository list,
+  `cage.py` holds the `gh-cage` wrapper, and `entry.py` runs the wrapper or the script action that
+  the executable's name names.
 - `scripts/entry` is the one executable every action runs.
 - `Dockerfile` builds the image on the Alpine base the git plugin pins, with git and Python 3 from
   apk. It installs gh from gh's release tarball, which it checks against a pinned SHA-256: the
@@ -778,11 +767,11 @@ the scope's other actions can run under another token.
   `not json`, and three that each fail more than one check, which show the order of the checks. For
   `image_upload`'s read, each repository name stands for one case: `o/n` with write access,
   `o/read-only` with read access, `o/no-id` with no repository in the answer, and `o/missing`, whose
-  read fails. It answers an upload with an asset link, except for three file names:
-  `upload-fails.png` gets GitHub's 422, `unopened.png` gets gh's error for a file it cannot open,
-  and `no-url.png` gets an answer with no link. It answers an `--attach=` item whose file is named
-  `upload-fails.png` with gh's result for a partial upload failure. It answers any other argv with
-  that argv and the value of `GH_TOKEN`, so a re-run's result shows the path it posts to.
+  read fails. It answers an upload with an asset link, except for two file names: `upload-fails.png`
+  gets GitHub's 422, and `no-url.png` gets an answer with no link. It answers an `--attach=` item
+  whose file is named `upload-fails.png` with gh's result for a partial upload failure. It answers
+  any other argv with that argv and the value of `GH_TOKEN`, so a re-run's result shows the path it
+  posts to.
 - `tests/unit/` runs the module against the stub gh, first on the host's `PATH`, and against a local
   plain-HTTP server that stands in for GitHub's API. It also checks the manifest. It needs no Docker
   and no gh.
@@ -811,35 +800,35 @@ the scope's other actions can run under another token.
   until the test releases it. `test_actions.py` runs every action in an image whose gh is the stub,
   in place of the real one, built from `tests/stub/Dockerfile`. Its `pr_checks` test joins the
   fake's network and gets the fake's log URLs. `test_actions.py` also shows `attach` refused in a
-  real cage with the setting `off`, and both `attach` and `image_upload` refused there with a path
-  outside the roots. `test_pinned_gh.py` runs the plugin image against the fake, and checks claims
-  this plugin rests on. `pr_create` with `head` and no checkout gets past the steps that need the
-  current branch and git, and fails at the fake's answer to its next request. `run_view` with
-  `log_failed` writes its log cache under the image's `XDG_CACHE_HOME` while the root filesystem is
-  read-only. `job_log_url` returns the fake's `Location` without following it, and the fake's 404
-  for a job the fake does not know. `pr_view` with a `pr` that the schema takes, such as a URL with
-  no scheme or a scheme after a leading space, names no repository but the `--repo` one in any
-  request. `pr_edit` gets past gh's pull-request lookup, which does not ask for the classic-Projects
-  field GitHub refuses, and applies the edit. `pr_edit` with `attach` uploads each file to
-  `uploads.github.com` with the token, and rewrites the body's references in place, and a body that
-  nests images in a numbered list inside a `<details>` block keeps its structure and indents. When
-  an upload fails, gh uploads no later file, still applies the edit, and the result holds `pr_url`
-  and `pr_number`. A file swapped for a symlink to `/proc/self/environ` during gh's lookup still
-  uploads the bytes the script checked. `tag_list` follows the fake's `Link` header to the second
-  page and prints bare tag names, and prints nothing for a prefix that matches nothing. `tag_create`
-  sends one request whose JSON body holds the ref and the sha, and returns exit code 1 with
-  `HTTP 422` for a tag that exists. `run_rerun` reads run 21, then sends one POST to its `rerun`
-  path, or to its `rerun-failed-jobs` path with `failed_only`. It reads run 22, refuses it with the
-  unlisted-event reason, and sends no POST. For run 23, the pinned gh prints the `// ""` fallback as
-  an empty line, so the call is refused with the no-event reason and sends no POST. With
-  `GITHUB_RERUN_EVENTS` unset, it sends no request. `pr_merge` reads pull request 51, then sends one
-  PUT whose body holds `sha` and `merge_method`. For pull request 53, it sends the merge, and the
-  result is gh's `exit_code` 1 with `HTTP 409`. It refuses a `head_sha` that pull request 51's read
-  does not print with the head reason, after the read alone. `image_upload` reads the repository,
-  uploads two images in order, and returns their links. When the second of three images fails, the
-  result holds the first, names the second, and the third never uploads. For one file whose name
-  needs encoding, `image_upload` sends the same upload request as `pr_edit` with `attach`: the same
-  host, query, body, and headers.
+  real cage with the setting `off` and with a path outside the roots, and `image_upload` refused
+  there with a `name` that is no image's. `test_pinned_gh.py` runs the plugin image against the
+  fake, and checks claims this plugin rests on. `pr_create` with `head` and no checkout gets past
+  the steps that need the current branch and git, and fails at the fake's answer to its next
+  request. `run_view` with `log_failed` writes its log cache under the image's `XDG_CACHE_HOME`
+  while the root filesystem is read-only. `job_log_url` returns the fake's `Location` without
+  following it, and the fake's 404 for a job the fake does not know. `pr_view` with a `pr` that the
+  schema takes, such as a URL with no scheme or a scheme after a leading space, names no repository
+  but the `--repo` one in any request. `pr_edit` gets past gh's pull-request lookup, which does not
+  ask for the classic-Projects field GitHub refuses, and applies the edit. `pr_edit` with `attach`
+  uploads each file to `uploads.github.com` with the token, and rewrites the body's references in
+  place, and a body that nests images in a numbered list inside a `<details>` block keeps its
+  structure and indents. When an upload fails, gh uploads no later file, still applies the edit, and
+  the result holds `pr_url` and `pr_number`. A file swapped for a symlink to `/proc/self/environ`
+  during gh's lookup still uploads the bytes the script checked. `tag_list` follows the fake's
+  `Link` header to the second page and prints bare tag names, and prints nothing for a prefix that
+  matches nothing. `tag_create` sends one request whose JSON body holds the ref and the sha, and
+  returns exit code 1 with `HTTP 422` for a tag that exists. `run_rerun` reads run 21, then sends
+  one POST to its `rerun` path, or to its `rerun-failed-jobs` path with `failed_only`. It reads run
+  22, refuses it with the unlisted-event reason, and sends no POST. For run 23, the pinned gh prints
+  the `// ""` fallback as an empty line, so the call is refused with the no-event reason and sends
+  no POST. With `GITHUB_RERUN_EVENTS` unset, it sends no request. `pr_merge` reads pull request 51,
+  then sends one PUT whose body holds `sha` and `merge_method`. For pull request 53, it sends the
+  merge, and the result is gh's `exit_code` 1 with `HTTP 409`. It refuses a `head_sha` that pull
+  request 51's read does not print with the head reason, after the read alone. `image_upload` reads
+  the repository, sends the uploaded file's bytes, and returns the link. When the fake refuses the
+  image, the result holds its answer and no link. For one file whose name needs encoding,
+  `image_upload` sends the same upload request as `pr_edit` with `attach`: the same host, query,
+  body, and headers.
 
 ## Build and test
 
