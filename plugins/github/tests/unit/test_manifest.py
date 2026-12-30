@@ -34,6 +34,7 @@ MANIFEST_ACTIONS = {
     "tag_create",
     "run_rerun",
     "pr_merge",
+    "image_upload",
 }
 GH_TOKEN = (EnvMount(env="GH_TOKEN"),)
 MINUTE = timedelta(seconds=60)
@@ -72,6 +73,17 @@ ATTACH_PROPERTY = {
         "additionalProperties": False,
     },
 }
+IMAGES_PROPERTY = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 50,
+    "items": {
+        "type": "object",
+        "properties": {"path": {"type": "string", "pattern": "^/"}},
+        "required": ["path"],
+        "additionalProperties": False,
+    },
+}
 # Each command action's argv, which starts gh-cage, and its parameters in order.
 COMMAND_ACTIONS: dict[str, tuple[tuple[str, ...], tuple[Parameter, ...]]] = {
     "pr_list": (
@@ -101,6 +113,7 @@ SCRIPT_TIMEOUTS = {
     "tag_create": MINUTE,
     "run_rerun": MINUTE,
     "pr_merge": MINUTE,
+    "image_upload": timedelta(minutes=10),
 }
 SCRIPT_OUTPUT_SCHEMA = {
     "type": "object",
@@ -124,10 +137,31 @@ PULL_REQUEST_OUTPUT_SCHEMA = {
     "required": ["exit_code", "stdout", "stderr"],
     "additionalProperties": False,
 }
-# pr_create and pr_edit add the pull request their stdout names.
+IMAGE_UPLOAD_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "exit_code": {"type": "integer"},
+        "stdout": {"type": "string"},
+        "stderr": {"type": "string"},
+        "images": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "url": {"type": "string"}},
+                "required": ["path", "url"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["exit_code", "stdout", "stderr", "images"],
+    "additionalProperties": False,
+}
+# pr_create and pr_edit add the pull request their stdout names, and
+# image_upload adds the images it uploaded.
 OUTPUT_SCHEMAS = dict.fromkeys(SCRIPT_TIMEOUTS, SCRIPT_OUTPUT_SCHEMA) | {
     "pr_create": PULL_REQUEST_OUTPUT_SCHEMA,
     "pr_edit": PULL_REQUEST_OUTPUT_SCHEMA,
+    "image_upload": IMAGE_UPLOAD_OUTPUT_SCHEMA,
 }
 # Each action's input properties, and the properties it requires.
 INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
@@ -215,6 +249,10 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
             "head_sha": SHA_PROPERTY,
         },
         {"repo", "pr_number", "head_sha"},
+    ),
+    "image_upload": (
+        {"repo": REPO_PROPERTY, "images": IMAGES_PROPERTY},
+        {"repo", "images"},
     ),
     "run_view": (
         {
@@ -595,6 +633,46 @@ def test_attach_accepts_fifty_entries_with_alt(
     validate_input(
         manifest.actions[name], {"repo": "o/n", **arguments, "attach": attach}
     )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"images": []},
+        {"images": [{"path": "/r/x.png"}] * 51},
+        {"images": [{"path": "r/x.png"}]},
+        {"images": [{"path": "/r/x.png", "alt": "a"}]},
+        {"images": [{}]},
+        {"images": ["/r/x.png"]},
+        {"images": [{"path": "/r/x.png"}], "pr_number": 5},
+    ],
+    ids=[
+        "no-images",
+        "empty",
+        "51-images",
+        "relative",
+        "alt",
+        "no-path",
+        "bare-path",
+        "unknown-member",
+    ],
+)
+def test_image_upload_refuses_an_input_outside_its_schema(
+    manifest: Manifest, arguments: dict[str, object]
+) -> None:
+    """No image, 51, a relative path, a member besides path, or a stray one fails."""
+    with pytest.raises(InputError):
+        validate_input(manifest.actions["image_upload"], {"repo": "o/n", **arguments})
+
+
+def test_image_upload_accepts_fifty_images_and_a_hash_in_a_path(
+    manifest: Manifest,
+) -> None:
+    """Fifty absolute paths pass, each with the '#' that attach refuses."""
+    images = [{"path": f"/r/shot#{index}.png"} for index in range(50)]
+
+    validate_input(manifest.actions["image_upload"], {"repo": "o/n", "images": images})
 
 
 def test_dockerfile_links_each_script_action(manifest: Manifest) -> None:

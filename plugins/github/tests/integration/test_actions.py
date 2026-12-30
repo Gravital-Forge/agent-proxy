@@ -519,3 +519,65 @@ def test_an_attach_path_outside_the_cages_roots_is_refused(
         ),
     }
     assert not stub_log.exists()
+
+
+def test_image_upload_returns_the_images_the_stub_took(
+    run_action: RunAction, tmp_path: Path
+) -> None:
+    """The image_upload action on two files of a read-only root returns their links."""
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    paths = [shots / "one.png", shots / "two.jpg"]
+    for path in paths:
+        path.write_bytes(b"image")
+
+    outcome = run_action(
+        "image_upload",
+        {"repo": "o/n", "images": [{"path": str(path)} for path in paths]},
+        roots=[Root(path=str(shots), mode="ro")],
+        env=LISTED,
+    )
+
+    assert outcome.content == {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "images": [
+            {
+                "path": str(path),
+                "url": f"https://github.com/user-attachments/assets/fake-{path.name}",
+            }
+            for path in paths
+        ],
+    }
+
+
+def test_an_image_path_outside_the_cages_roots_is_refused(
+    run_action: RunAction, stub_log: Path, tmp_path: Path
+) -> None:
+    """The image_upload action refuses a file that no root of the cage holds.
+
+    The refusal holds images, so the core takes it as the action's result.
+    """
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shot = outside / "shot.png"
+    shot.write_bytes(b"png")
+
+    outcome = run_action(
+        "image_upload",
+        {"repo": "o/n", "images": [{"path": str(shot)}]},
+        roots=[Root(path=str(stub_log.parent), mode="rw")],
+        env={**LISTED, "GH_STUB_LOG": str(stub_log)},
+    )
+
+    assert outcome.content == {
+        "exit_code": 2,
+        "stdout": "",
+        "stderr": (
+            f"github plugin refused: image_upload path '{shot}' "
+            "resolves outside the grant's roots\n"
+        ),
+        "images": [],
+    }
+    assert not stub_log.exists()

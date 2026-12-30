@@ -769,3 +769,133 @@ def test_a_file_swapped_during_the_lookup_still_uploads_the_planted_bytes(
     ]
     assert uploaded == [PLANTED_TEXT]
     assert outcome.content["exit_code"] == 0
+
+
+@pytest.fixture
+def upload_images(
+    run_action: RunAction,
+    plugin_image: str,
+    fake_api_network: str,
+    fake_api_ca: Path,
+    media_dir: Path,
+) -> Callable[[Sequence[str]], Mapping[str, object]]:
+    """A runner of image_upload on o/n through the pinned gh against the fake.
+
+    It takes the names of the media_dir files to upload, in order, and returns
+    the action's result.
+    """
+    network = CageNetwork(
+        name=fake_api_network, environment={"SSL_CERT_FILE": str(fake_api_ca)}
+    )
+
+    def upload(names: Sequence[str]) -> Mapping[str, object]:
+        images = [{"path": str(media_dir / name)} for name in names]
+        outcome = run_action(
+            "image_upload",
+            {"repo": "o/n", "images": images},
+            image=plugin_image,
+            roots=[
+                Root(path=str(fake_api_ca.parent), mode="ro"),
+                Root(path=str(media_dir), mode="ro"),
+            ],
+            network=network,
+            env=LISTED,
+        )
+        return outcome.content
+
+    return upload
+
+
+def test_image_upload_uploads_each_image_and_returns_its_url(
+    upload_images: Callable[[Sequence[str]], Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+    media_dir: Path,
+) -> None:
+    """The pinned gh reads the repository, then uploads both images in order."""
+    names = ["second.png", "demo.png"]
+
+    result = upload_images(names)
+
+    uploaded = [
+        entry["upload_bytes"] for entry in fake_api_log() if "upload_bytes" in entry
+    ]
+    assert result == {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "images": [
+            {"path": str(media_dir / name), "url": f"{ASSET_URL}{name}"}
+            for name in names
+        ],
+    }
+    assert requests_logged(fake_api_log) == [
+        "POST /graphql",
+        "POST /user-attachments/assets",
+        "POST /user-attachments/assets",
+    ]
+    assert uploaded == [f"not really {name}" for name in names]
+
+
+def test_image_upload_returns_the_images_before_the_one_that_fails(
+    upload_images: Callable[[Sequence[str]], Mapping[str, object]],
+    fake_api_log: FakeApiLog,
+    media_dir: Path,
+) -> None:
+    """The fake refuses the second image, so the third never uploads.
+
+    The pinned gh prints GitHub's answer on stdout, and the status on stderr.
+    """
+    result = upload_images(["demo.png", "upload-fails.png", "second.png"])
+
+    uploaded = [entry["upload"] for entry in fake_api_log() if "upload" in entry]
+    assert result == {
+        "exit_code": 1,
+        "stdout": '{"message": "Validation Failed"}',
+        "stderr": (
+            f"could not upload {media_dir}/upload-fails.png: "
+            "gh: Validation Failed (HTTP 422)\n"
+        ),
+        "images": [{"path": f"{media_dir}/demo.png", "url": f"{ASSET_URL}demo.png"}],
+    }
+    assert uploaded == ["demo.png", "upload-fails.png"]
+
+
+def test_image_upload_sends_the_request_that_attach_sends(
+    upload_images: Callable[[Sequence[str]], Mapping[str, object]],
+    edit_with_attachments: EditWithAttachments,
+    fake_api_log: FakeApiLog,
+    media_dir: Path,
+) -> None:
+    """The pinned gh's own attachment upload and image_upload send one request.
+
+    The fake logs the decoded query, the body, and the headers that say who
+    sends what. The name holds what a query must encode and a placeholder that
+    gh api fills in when it stands bare in the path argument.
+    """
+    name = "demo & {owner}+é.PNG"
+    (media_dir / name).write_bytes(bytes(range(256)))
+
+    edited = edit_with_attachments("b", [name])
+    uploaded = upload_images([name])
+
+    by_attach, by_image_upload = [
+        entry["upload_request"] for entry in fake_api_log() if "upload_request" in entry
+    ]
+    assert (edited["exit_code"], uploaded["exit_code"]) == (0, 0)
+    assert by_image_upload == by_attach
+    assert by_image_upload == {
+        "query": {
+            "name": [name],
+            "content_type": ["image/png"],
+            "repository_id": ["1"],
+        },
+        "body": bytes(range(256)).hex(),
+        "headers": {
+            "Host": "uploads.github.com",
+            "Authorization": f"token {GITHUB_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "256",
+            "Transfer-Encoding": None,
+        },
+    }

@@ -1,13 +1,14 @@
-"""The attach input's checks, and the private paths gh gets for the files that pass.
+"""The checks of the files that attach and image_upload take, and what gh gets for each.
 
-GITHUB_PR_ATTACHMENTS, which the grant's env sets, turns attach on or off.
-The roots come from AGENT_PROXY_ROOTS, which the core sets; the git plugin
-reads the same variable with its own copy.
+GITHUB_PR_ATTACHMENTS, which the grant's env sets, turns attach on or off, and
+has no say in image_upload. The roots come from AGENT_PROXY_ROOTS, which the
+core sets; the git plugin reads the same variable with its own copy.
 
-gh stats a file, makes its API calls, then opens the file by name, and the
-agent can change what its own path names in that time. So the script holds each
-file open for the life of the process, judges the opened file, and gives gh a
-path on the cage's tmpfs, out of the agent's reach, that leads to the descriptor.
+gh opens a file by name after the script checked it, and the agent can change
+what its own path names in that time. So the script holds each file open for
+the life of the process, and judges the opened file. For attach, gh gets a path
+on the cage's tmpfs, out of the agent's reach, that leads to the descriptor. For
+image_upload, gh gets the descriptor's own path under /proc.
 """
 
 import json
@@ -22,9 +23,20 @@ from github_plugin import scripts
 
 SETTING_ENV_NAME = "GITHUB_PR_ATTACHMENTS"
 ROOTS_ENV_NAME = "AGENT_PROXY_ROOTS"
-IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "webp")
+ATTACH = "attach"
+IMAGE_UPLOAD = "image_upload"
+IMAGE_CONTENT_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+}
+IMAGE_EXTENSIONS = tuple(IMAGE_CONTENT_TYPES)
 VIDEO_EXTENSIONS = ("mp4", "mov", "webm")
 ACCEPTED_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
+MEBIBYTE = 1024 * 1024
+IMAGE_SIZE_LIMIT_MIB = 10
 TREE_PARENT = "/tmp"  # noqa: S108 - the cage's tmpfs, named because a grant's env may set TMPDIR
 # O_NONBLOCK keeps a FIFO from hanging the call.
 OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
@@ -44,6 +56,20 @@ class AttachedFiles:
         return text
 
 
+@dataclass(frozen=True)
+class OpenImage:
+    """An image that passed its checks: its path as given, held open."""
+
+    path: str
+    descriptor: int
+    content_type: str
+
+    @property
+    def descriptor_path(self) -> str:
+        """The path at which gh opens the checked file, whatever path names now."""
+        return _descriptor_path(self.descriptor)
+
+
 def attach_args(
     entries: Sequence[tuple[str, str | None]], environ: Mapping[str, str]
 ) -> AttachedFiles:
@@ -59,8 +85,8 @@ def attach_args(
             JSON array of absolute paths, or an entry fails a check.
     """
     _check_setting(environ)
-    roots = _real_roots(environ)
-    descriptors = [_open_checked(path, alt, roots) for path, alt in entries]
+    roots = _real_roots(environ, ATTACH)
+    descriptors = [_open_attachment(path, alt, roots) for path, alt in entries]
     paths = [path for path, _ in entries]
     private_paths = _private_paths(paths, descriptors)
     return AttachedFiles(
@@ -70,6 +96,20 @@ def attach_args(
         ],
         entry_paths=dict(zip(private_paths, paths, strict=True)),
     )
+
+
+def open_images(paths: Sequence[str], environ: Mapping[str, str]) -> list[OpenImage]:
+    """Return each of paths as an image held open, in order, after its checks.
+
+    The roots are checked first, then each path in order. Each image stays open
+    until the process exits.
+
+    Raises:
+        RefusalError: the roots are missing or not a JSON array of absolute
+            paths, or a path fails a check.
+    """
+    roots = _real_roots(environ, IMAGE_UPLOAD)
+    return [_open_image(path, roots) for path in paths]
 
 
 def _check_setting(environ: Mapping[str, str]) -> None:
@@ -87,8 +127,10 @@ def _check_setting(environ: Mapping[str, str]) -> None:
         )
 
 
-def _real_roots(environ: Mapping[str, str]) -> list[Path]:
+def _real_roots(environ: Mapping[str, str], caller: str) -> list[Path]:
     """Return the real path of each root environ's AGENT_PROXY_ROOTS names.
+
+    caller is the name the reason for a missing variable gives.
 
     Raises:
         RefusalError: the variable is unset, or is not a JSON array of
@@ -97,7 +139,7 @@ def _real_roots(environ: Mapping[str, str]) -> list[Path]:
     value = environ.get(ROOTS_ENV_NAME)
     if value is None:
         raise scripts.RefusalError(
-            f"attach needs the grant's roots: {ROOTS_ENV_NAME} is not set"
+            f"{caller} needs the grant's roots: {ROOTS_ENV_NAME} is not set"
         )
     malformed = scripts.RefusalError(
         f"{ROOTS_ENV_NAME} must be a JSON array of absolute paths, got '{value}'"
@@ -115,23 +157,62 @@ def _real_roots(environ: Mapping[str, str]) -> list[Path]:
     return [Path(os.path.realpath(root)) for root in roots]
 
 
-def _open_checked(path: str, alt: str | None, roots: Sequence[Path]) -> int:
+def _open_attachment(path: str, alt: str | None, roots: Sequence[Path]) -> int:
+    """Return a descriptor open on an attach entry's path, after the entry's checks.
+
+    Raises:
+        RefusalError: path fails a check of _open_checked, or is a video given
+            alt.
+    """
+    descriptor = _open_checked(path, roots, ATTACH, ACCEPTED_EXTENSIONS)
+    if alt is not None and _extension(path) in VIDEO_EXTENSIONS:
+        raise scripts.RefusalError(
+            f"{ATTACH} path '{path}' is a video, and a video takes no alt"
+        )
+    return descriptor
+
+
+def _open_image(path: str, roots: Sequence[Path]) -> OpenImage:
+    """Return path as an image held open, after its checks.
+
+    gh judges the size of an attached file itself, but not that of gh api's
+    input, so the size checks are here.
+
+    Raises:
+        RefusalError: path fails a check of _open_checked, or the opened file
+            is empty or over the size limit.
+    """
+    descriptor = _open_checked(path, roots, IMAGE_UPLOAD, IMAGE_EXTENSIONS)
+    size = os.fstat(descriptor).st_size
+    if size == 0:
+        raise scripts.RefusalError(f"{IMAGE_UPLOAD} path '{path}' is empty")
+    if size > IMAGE_SIZE_LIMIT_MIB * MEBIBYTE:
+        raise scripts.RefusalError(
+            f"{IMAGE_UPLOAD} path '{path}' is over {IMAGE_SIZE_LIMIT_MIB} MiB"
+        )
+    return OpenImage(path, descriptor, IMAGE_CONTENT_TYPES[_extension(path)])
+
+
+def _open_checked(
+    path: str, roots: Sequence[Path], caller: str, accepted: Sequence[str]
+) -> int:
     """Return a descriptor open on path, after its checks.
 
     path is resolved with symlinks followed, so a symlink that leads out of
     every root is refused before anything opens. The other checks judge the
     opened file, by the path of its descriptor and by fstat, so a swap of path
     after the resolve changes nothing. The extension check applies to path and
-    to the opened file's path, since gh names the upload by path.
+    to the opened file's path, since the upload is named by path. Each reason
+    starts with caller.
 
     Raises:
         RefusalError: path resolves outside every root, is not a regular
-            file, lacks an accepted extension, or is a video given alt.
+            file, or lacks an accepted extension.
     """
     outside = scripts.RefusalError(
-        f"attach path '{path}' resolves outside the grant's roots"
+        f"{caller} path '{path}' resolves outside the grant's roots"
     )
-    not_regular = scripts.RefusalError(_not_regular_reason(path))
+    not_regular = scripts.RefusalError(_not_regular_reason(path, caller))
     try:
         real = Path(os.path.realpath(path))
     except ValueError as error:
@@ -147,22 +228,17 @@ def _open_checked(path: str, alt: str | None, roots: Sequence[Path]) -> int:
         raise outside
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         raise not_regular
-    extension = _extension(path)
-    if not {extension, _extension(str(opened))} <= set(ACCEPTED_EXTENSIONS):
+    if not {_extension(path), _extension(str(opened))} <= set(accepted):
         raise scripts.RefusalError(
-            f"attach path '{path}' is not a {', '.join(IMAGE_EXTENSIONS)}, "
-            f"{', '.join(VIDEO_EXTENSIONS[:-1])}, or {VIDEO_EXTENSIONS[-1]} file"
-        )
-    if alt is not None and extension in VIDEO_EXTENSIONS:
-        raise scripts.RefusalError(
-            f"attach path '{path}' is a video, and a video takes no alt"
+            f"{caller} path '{path}' is not a {', '.join(accepted[:-1])}, "
+            f"or {accepted[-1]} file"
         )
     return descriptor
 
 
-def _not_regular_reason(path: str) -> str:
-    """Return why a path that does not lead to one regular file is refused."""
-    return f"attach path '{path}' is not a regular file"
+def _not_regular_reason(path: str, caller: str) -> str:
+    """Return why caller refuses a path that does not lead to one regular file."""
+    return f"{caller} path '{path}' is not a regular file"
 
 
 def _below_a_root(path: Path, roots: Sequence[Path]) -> bool:
@@ -173,6 +249,11 @@ def _below_a_root(path: Path, roots: Sequence[Path]) -> bool:
 def _extension(path: str) -> str:
     """Return path's extension, lowercase and without its dot."""
     return Path(path).suffix.lower().removeprefix(".")
+
+
+def _descriptor_path(descriptor: int) -> str:
+    """Return the path at which another process opens this process's descriptor."""
+    return f"/proc/{os.getpid()}/fd/{descriptor}"
 
 
 def _private_paths(paths: Sequence[str], descriptors: Sequence[int]) -> list[str]:
@@ -216,7 +297,7 @@ def _link_descriptor(path: str, descriptor: int, tree: Path) -> str:
     try:
         link.parent.mkdir(parents=True, exist_ok=True)
         if not link.is_symlink():
-            link.symlink_to(f"/proc/{os.getpid()}/fd/{descriptor}")
+            link.symlink_to(_descriptor_path(descriptor))
     except OSError as error:
-        raise scripts.RefusalError(_not_regular_reason(path)) from error
+        raise scripts.RefusalError(_not_regular_reason(path, ATTACH)) from error
     return relative

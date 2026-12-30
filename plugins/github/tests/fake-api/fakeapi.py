@@ -15,7 +15,8 @@ edit sends for pull request 1: the pull-request lookup, the project-items
 query, and the update. The lookup's answer names the pull request's
 repository, which gh asks for when it attaches files. It refuses a lookup
 that asks for the classic-Projects field projectCards with the error GitHub
-gives for that field.
+gives for that field. It answers image_upload's UploadTarget query with the ID
+that the lookup's answer gives for the repository, and with write access.
 
 It serves the tags of repository o/n whose names start with v in two pages: a
 GET of the matching refs for the prefix v answers refs/tags/v0.1.0 and
@@ -41,16 +42,19 @@ push that lands between a client's read and its merge.
 
 A POST to /user-attachments/assets uploads the file its name query parameter
 names: upload-fails.png answers 422, and any other name answers 201 with the
-asset URL https://github.com/user-attachments/assets/fake-<name>.
+asset URL https://github.com/user-attachments/assets/fake-<name>, where a hyphen
+stands for each character that an asset's ID cannot hold.
 
 It prints one JSON line for each request: its method and its path before any
 query under request, and the variables of a GraphQL request, or null for any
 other request, under variables. It prints one JSON line for each upload, with
 the file's name and the request's Host and Authorization headers, one with the
-upload's bytes as text under upload_bytes, one for each update, with the
-body it sets, one for each ref creation, with the decoded body, and one for
-each merge, with the decoded body under merge. It answers any other request
-with 404.
+upload's bytes as text under upload_bytes, and one with the whole request under
+upload_request: its decoded query, its body as hex digits, and the headers that
+UPLOAD_HEADERS names, null for one it lacks. It prints one JSON line for each
+update, with the body it sets, one for each ref creation, with the decoded body,
+and one for each merge, with the decoded body under merge. It answers any other
+request with 404.
 
 It holds the answer to a pull-request lookup whose GraphQL variable pr_number
 is 2: it prints {"lookup_held": true}, then waits for the file
@@ -59,6 +63,7 @@ is 2: it prints {"lookup_held": true}, then waits for the file
 
 import io
 import json
+import re
 import ssl
 import time
 import zipfile
@@ -169,6 +174,9 @@ PULL_REQUEST_QUERY = "query PullRequestByNumber("
 PROJECT_CARDS_FIELD = "projectCards"
 PROJECT_ITEMS_QUERY = "query PullRequestProjectItems("
 UPDATE_MUTATION = "mutation PullRequestUpdate("
+UPLOAD_TARGET_QUERY = "query UploadTarget("
+REPOSITORY_DATABASE_ID = 1
+UPLOAD_TARGET = {"databaseId": REPOSITORY_DATABASE_ID, "viewerPermission": "WRITE"}
 PULL_REQUEST = {
     "id": "PR_1",
     "number": 1,
@@ -185,7 +193,7 @@ PULL_REQUEST = {
         "id": "R_1",
         "name": "n",
         "nameWithOwner": "o/n",
-        "databaseId": 1,
+        "databaseId": REPOSITORY_DATABASE_ID,
         "viewerPermission": "ADMIN",
     },
 }
@@ -222,6 +230,15 @@ UPDATE_PAYLOAD = {
 UPLOAD_PATH = "/user-attachments/assets"
 FAILING_UPLOAD_NAME = "upload-fails.png"
 ASSET_URL_PREFIX = "https://github.com/user-attachments/assets/fake-"
+NOT_IN_ASSET_ID = re.compile(r"[^A-Za-z0-9._-]")
+UPLOAD_HEADERS = (
+    "Host",
+    "Authorization",
+    "Accept",
+    "Content-Type",
+    "Content-Length",
+    "Transfer-Encoding",
+)
 VALIDATION_FAILED = {"message": "Validation Failed"}
 HELD_PULL_REQUEST_NUMBER = 2
 LOOKUP_RELEASE_PATH = Path("/tmp/release-lookup")  # noqa: S108 - the test touches it in this container
@@ -251,6 +268,8 @@ def graphql_answer(body: str) -> object | None:
     """Return the answer to the GraphQL request body, or None for one not known."""
     if REPOSITORY_QUERY in body:
         return {"data": {"repository": REPOSITORY}}
+    if UPLOAD_TARGET_QUERY in body:
+        return {"data": {"repository": UPLOAD_TARGET}}
     if PULL_REQUEST_QUERY in body:
         if PROJECT_CARDS_FIELD in body:
             return CLASSIC_PROJECTS_ERROR
@@ -302,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
         variables = json.loads(body).get("variables") if path == GRAPHQL_PATH else None
         log_event({"request": f"POST {path}", "variables": variables})
         if path == UPLOAD_PATH:
-            self._answer_upload(parse_qs(query).get("name", [""])[0], body)
+            self._answer_upload(parse_qs(query, keep_blank_values=True), body)
         elif path == GRAPHQL_PATH:
             self._answer_graphql(body.decode())
         elif path == REFS_PATH:
@@ -362,7 +381,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         return b"".join(chunks)
 
-    def _answer_upload(self, name: str, body: bytes) -> None:
+    def _answer_upload(self, query: dict[str, list[str]], body: bytes) -> None:
+        name = query.get("name", [""])[0]
         log_event(
             {
                 "upload": name,
@@ -371,10 +391,22 @@ class Handler(BaseHTTPRequestHandler):
             }
         )
         log_event({"upload_bytes": body.decode(errors="replace")})
+        log_event(
+            {
+                "upload_request": {
+                    "query": query,
+                    "body": body.hex(),
+                    "headers": {
+                        header: self.headers.get(header) for header in UPLOAD_HEADERS
+                    },
+                }
+            }
+        )
         if name == FAILING_UPLOAD_NAME:
             self._send_json(422, VALIDATION_FAILED)
         else:
-            self._send_json(201, {"url": ASSET_URL_PREFIX + name})
+            asset_id = NOT_IN_ASSET_ID.sub("-", name)
+            self._send_json(201, {"url": ASSET_URL_PREFIX + asset_id})
 
     def _answer_graphql(self, body: str) -> None:
         if UPDATE_MUTATION in body:

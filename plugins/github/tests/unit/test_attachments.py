@@ -625,3 +625,237 @@ def test_the_first_failing_entry_is_the_refusal(root: Path, tmp_path: Path) -> N
     assert _refusal([(good, None), (missing, None), (outside, None)]) == _not_regular(
         missing
     )
+
+
+IMAGE_SIZE_LIMIT = 10 * 1024 * 1024
+
+
+def _image_refusal(paths: list[str]) -> str:
+    """Return the reason open_images refuses paths with."""
+    with pytest.raises(RefusalError) as refused:
+        attachments.open_images(paths, os.environ)
+    return str(refused.value)
+
+
+def _read(descriptor: int) -> bytes:
+    """Return the bytes of the file descriptor leads to."""
+    return Path(f"/proc/self/fd/{descriptor}").read_bytes()
+
+
+def _file_of_size(path: Path, size: int) -> str:
+    """Write a file of size zero bytes at path, and return path as a string."""
+    with path.open("wb") as stream:
+        stream.truncate(size)
+    return str(path)
+
+
+def test_open_images_returns_one_record_per_path_in_order(root: Path) -> None:
+    """Each record holds its path as given, and a descriptor open on its own file."""
+    second = root / "second.gif"
+    first = root / "first.png"
+    second.write_bytes(b"second")
+    first.write_bytes(b"first")
+    spelled = f"{root}/./first.png"
+
+    images = attachments.open_images([str(second), spelled], os.environ)
+
+    assert [(image.path, _read(image.descriptor)) for image in images] == [
+        (str(second), b"second"),
+        (spelled, b"first"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "content_type"),
+    [
+        ("shot.png", "image/png"),
+        ("shot.jpg", "image/jpeg"),
+        ("shot.jpeg", "image/jpeg"),
+        ("shot.gif", "image/gif"),
+        ("shot.webp", "image/webp"),
+        ("SHOT.PNG", "image/png"),
+        ("shot.JpG", "image/jpeg"),
+    ],
+)
+def test_open_images_takes_the_content_type_from_the_extension(
+    root: Path, name: str, content_type: str
+) -> None:
+    """Each image extension, in any case, gives its content type."""
+    path = _file(root / name)
+
+    (image,) = attachments.open_images([path], os.environ)
+
+    assert image.content_type == content_type
+
+
+def test_open_images_takes_the_content_type_from_the_given_path(root: Path) -> None:
+    """A symlink a.png to b.jpg is image/png, with the bytes of b.jpg."""
+    (root / "b.jpg").write_bytes(b"jpeg bytes")
+    link = root / "a.png"
+    link.symlink_to(root / "b.jpg")
+
+    (image,) = attachments.open_images([str(link)], os.environ)
+
+    assert (image.path, image.content_type, _read(image.descriptor)) == (
+        str(link),
+        "image/png",
+        b"jpeg bytes",
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda shot, _: shot.unlink(), id="deleted"),
+        pytest.param(
+            lambda shot, secret: (shot.unlink(), shot.symlink_to(secret)),
+            id="replaced-by-a-symlink",
+        ),
+    ],
+)
+def test_an_open_image_keeps_the_checked_bytes_after_the_agents_name_changes(
+    root: Path, tmp_path: Path, change: Callable[[Path, Path], object]
+) -> None:
+    """A later change to the agent's name does not change what the descriptor reads."""
+    shot = root / "shot.png"
+    shot.write_bytes(b"checked bytes")
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"secret bytes")
+
+    (image,) = attachments.open_images([str(shot)], os.environ)
+    change(shot, secret)
+
+    assert _read(image.descriptor) == b"checked bytes"
+
+
+def test_open_images_builds_no_private_tree(root: Path, tree_parent: Path) -> None:
+    """The descriptor alone leads to the image, so the tree's parent stays empty."""
+    attachments.open_images([_file(root / "shot.png")], os.environ)
+
+    assert list(tree_parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("setting", ["off", "yes"])
+def test_open_images_ignores_the_attach_setting(
+    root: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """GITHUB_PR_ATTACHMENTS governs attach alone."""
+    monkeypatch.setenv("GITHUB_PR_ATTACHMENTS", setting)
+
+    images = attachments.open_images([_file(root / "shot.png")], os.environ)
+
+    assert len(images) == 1
+
+
+def test_open_images_refuses_without_the_roots(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without AGENT_PROXY_ROOTS, the refusal names image_upload."""
+    monkeypatch.delenv("AGENT_PROXY_ROOTS")
+
+    assert _image_refusal([_file(root / "shot.png")]) == (
+        "image_upload needs the grant's roots: AGENT_PROXY_ROOTS is not set"
+    )
+
+
+def test_open_images_refuses_a_file_outside_every_root(
+    root: Path, tmp_path: Path
+) -> None:
+    """A symlink inside a root that leads outside it is refused."""
+    link = root / "link.png"
+    link.symlink_to(_file(tmp_path / "outside.png"))
+
+    assert _image_refusal([str(link)]) == (
+        f"image_upload path '{link}' resolves outside the grant's roots"
+    )
+
+
+def test_open_images_refuses_a_swap_out_of_the_roots_before_open(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check on the opened file sees a swap that lands after the realpath check."""
+    secret = _file(tmp_path / "secret.png")
+    shot = root / "shot.png"
+    _file(shot)
+
+    def swap() -> None:
+        shot.unlink()
+        shot.symlink_to(secret)
+
+    _swap_before_open(monkeypatch, swap)
+
+    assert _image_refusal([str(shot)]) == (
+        f"image_upload path '{shot}' resolves outside the grant's roots"
+    )
+
+
+def test_open_images_refuses_what_is_not_a_regular_file(root: Path) -> None:
+    """A missing file and a directory are each refused."""
+    missing = root / "missing.png"
+    directory = root / "x.png"
+    directory.mkdir()
+
+    assert [_image_refusal([str(path)]) for path in (missing, directory)] == [
+        f"image_upload path '{path}' is not a regular file"
+        for path in (missing, directory)
+    ]
+
+
+@pytest.mark.parametrize("name", ["demo.mp4", "demo.mov", "demo.webm", "logo.svg", "x"])
+def test_open_images_refuses_a_file_that_is_not_an_image(root: Path, name: str) -> None:
+    """A video, an svg, and a name without an extension are refused."""
+    path = _file(root / name)
+
+    assert _image_refusal([path]) == (
+        f"image_upload path '{path}' is not a png, jpg, jpeg, gif, or webp file"
+    )
+
+
+def test_open_images_refuses_an_image_name_that_leads_to_a_video(root: Path) -> None:
+    """The extension of the file a .png name leads to must be an image's too."""
+    link = root / "x.png"
+    link.symlink_to(_file(root / "demo.mp4"))
+
+    assert _image_refusal([str(link)]) == (
+        f"image_upload path '{link}' is not a png, jpg, jpeg, gif, or webp file"
+    )
+
+
+def test_open_images_refuses_an_empty_file(root: Path) -> None:
+    """GitHub takes no empty file, so one is refused."""
+    path = _file_of_size(root / "shot.png", 0)
+
+    assert _image_refusal([path]) == f"image_upload path '{path}' is empty"
+
+
+def test_open_images_refuses_a_file_over_the_size_limit(root: Path) -> None:
+    """One byte over 10 MiB is refused."""
+    path = _file_of_size(root / "shot.png", IMAGE_SIZE_LIMIT + 1)
+
+    assert _image_refusal([path]) == f"image_upload path '{path}' is over 10 MiB"
+
+
+def test_open_images_accepts_a_file_of_exactly_the_size_limit(root: Path) -> None:
+    """A file of exactly 10 MiB passes."""
+    path = _file_of_size(root / "shot.png", IMAGE_SIZE_LIMIT)
+
+    (image,) = attachments.open_images([path], os.environ)
+
+    assert os.fstat(image.descriptor).st_size == IMAGE_SIZE_LIMIT
+
+
+def test_open_images_checks_the_extension_before_the_size(root: Path) -> None:
+    """An empty text file is refused for its extension."""
+    path = _file_of_size(root / "notes.txt", 0)
+
+    assert _image_refusal([path]) == (
+        f"image_upload path '{path}' is not a png, jpg, jpeg, gif, or webp file"
+    )
+
+
+def test_open_images_checks_one_path_whole_before_the_next(root: Path) -> None:
+    """The first path's size is the refusal, before the second path's absence."""
+    empty = _file_of_size(root / "shot.png", 0)
+    missing = str(root / "missing.png")
+
+    assert _image_refusal([empty, missing]) == f"image_upload path '{empty}' is empty"
