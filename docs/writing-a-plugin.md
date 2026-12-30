@@ -253,15 +253,15 @@ otherwise need the agent's directory, prefer an upload:
 - The agent can run on another machine, because it sends the file to a URL.
 - The script needs no check that a path stays inside a root.
 
-Read from a root when the action works on the directory itself, as the git plugin's actions work on a
-checkout.
+Read from a root when the action works on the directory itself, as the git plugin's actions work on
+a checkout.
 
 An upload shapes the action's input:
 
 - Each upload input takes one file, and an array of upload IDs is not supported. So an action that
   takes any number of files takes one in each call.
-- The mounted file has the input's name, not the agent's file name. When the action needs the
-  file's name or type, take it as an input of its own.
+- The mounted file has the input's name, not the agent's file name. When the action needs the file's
+  name or type, take it as an input of its own.
 - The instance's config must set `uploads_enabled`, and `max_upload_size` caps the file, as
   [The config file](reference.md#the-config-file) gives.
 
