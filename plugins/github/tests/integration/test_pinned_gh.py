@@ -8,7 +8,7 @@ import pytest
 from agent_proxy.config import Root
 from agent_proxy.egress import CageNetwork
 from docker.models.containers import Container
-from harness import GITHUB_TOKEN, FakeApiLog, RunAction
+from harness import GITHUB_TOKEN, UPLOAD_ID, FakeApiLog, RunAction
 
 FAILED_STEP_LOG = (
     "build\ttest\t2026-01-01T00:00:00.0000000Z FAILED: expected 1, got 2\n"
@@ -50,6 +50,7 @@ LOOKUP_HELD_SECONDS = 30
 REST_REPOSITORY = re.compile(r"^[A-Z]+ /repos/(?P<owner>[^/]+)/(?P<name>[^/]+)")
 
 type EditWithAttachments = Callable[[str, Sequence[str]], Mapping[str, object]]
+type UploadImage = Callable[[bytes, str], Mapping[str, object]]
 
 
 @pytest.fixture
@@ -772,49 +773,44 @@ def test_a_file_swapped_during_the_lookup_still_uploads_the_planted_bytes(
 
 
 @pytest.fixture
-def upload_images(
+def upload_image(
     run_action: RunAction,
     plugin_image: str,
     fake_api_network: str,
     fake_api_ca: Path,
-    media_dir: Path,
-) -> Callable[[Sequence[str]], Mapping[str, object]]:
+    tmp_path: Path,
+) -> UploadImage:
     """A runner of image_upload on o/n through the pinned gh against the fake.
 
-    It takes the names of the media_dir files to upload, in order, and returns
-    the action's result.
+    It takes the image's bytes and its name, and returns the action's result.
+    The cage's one root is the fake CA's directory, read-only.
     """
     network = CageNetwork(
         name=fake_api_network, environment={"SSL_CERT_FILE": str(fake_api_ca)}
     )
+    uploaded_file = tmp_path / UPLOAD_ID
 
-    def upload(names: Sequence[str]) -> Mapping[str, object]:
-        images = [{"path": str(media_dir / name)} for name in names]
+    def upload(image: bytes, name: str) -> Mapping[str, object]:
+        uploaded_file.write_bytes(image)
         outcome = run_action(
             "image_upload",
-            {"repo": "o/n", "images": images},
+            {"repo": "o/n", "image": UPLOAD_ID, "name": name},
             image=plugin_image,
-            roots=[
-                Root(path=str(fake_api_ca.parent), mode="ro"),
-                Root(path=str(media_dir), mode="ro"),
-            ],
+            roots=[Root(path=str(fake_api_ca.parent), mode="ro")],
             network=network,
             env=LISTED,
+            uploads={"image": str(uploaded_file)},
         )
         return outcome.content
 
     return upload
 
 
-def test_image_upload_uploads_each_image_and_returns_its_url(
-    upload_images: Callable[[Sequence[str]], Mapping[str, object]],
-    fake_api_log: FakeApiLog,
-    media_dir: Path,
+def test_image_upload_uploads_the_image_and_returns_its_url(
+    upload_image: UploadImage, fake_api_log: FakeApiLog
 ) -> None:
-    """The pinned gh reads the repository, then uploads both images in order."""
-    names = ["second.png", "demo.png"]
-
-    result = upload_images(names)
+    """The pinned gh reads the repository, then uploads the mounted file's bytes."""
+    result = upload_image(b"not really an image", "demo.png")
 
     uploaded = [
         entry["upload_bytes"] for entry in fake_api_log() if "upload_bytes" in entry
@@ -823,45 +819,32 @@ def test_image_upload_uploads_each_image_and_returns_its_url(
         "exit_code": 0,
         "stdout": "",
         "stderr": "",
-        "images": [
-            {"path": str(media_dir / name), "url": f"{ASSET_URL}{name}"}
-            for name in names
-        ],
+        "url": f"{ASSET_URL}demo.png",
     }
     assert requests_logged(fake_api_log) == [
         "POST /graphql",
         "POST /user-attachments/assets",
-        "POST /user-attachments/assets",
     ]
-    assert uploaded == [f"not really {name}" for name in names]
+    assert uploaded == ["not really an image"]
 
 
-def test_image_upload_returns_the_images_before_the_one_that_fails(
-    upload_images: Callable[[Sequence[str]], Mapping[str, object]],
-    fake_api_log: FakeApiLog,
-    media_dir: Path,
+def test_image_upload_returns_githubs_answer_to_an_upload_it_refuses(
+    upload_image: UploadImage,
 ) -> None:
-    """The fake refuses the second image, so the third never uploads.
+    """The pinned gh prints the fake's 422 on stdout, and the status on stderr."""
+    result = upload_image(b"not really an image", "upload-fails.png")
 
-    The pinned gh prints GitHub's answer on stdout, and the status on stderr.
-    """
-    result = upload_images(["demo.png", "upload-fails.png", "second.png"])
-
-    uploaded = [entry["upload"] for entry in fake_api_log() if "upload" in entry]
     assert result == {
         "exit_code": 1,
         "stdout": '{"message": "Validation Failed"}',
         "stderr": (
-            f"could not upload {media_dir}/upload-fails.png: "
-            "gh: Validation Failed (HTTP 422)\n"
+            "could not upload upload-fails.png: gh: Validation Failed (HTTP 422)\n"
         ),
-        "images": [{"path": f"{media_dir}/demo.png", "url": f"{ASSET_URL}demo.png"}],
     }
-    assert uploaded == ["demo.png", "upload-fails.png"]
 
 
 def test_image_upload_sends_the_request_that_attach_sends(
-    upload_images: Callable[[Sequence[str]], Mapping[str, object]],
+    upload_image: UploadImage,
     edit_with_attachments: EditWithAttachments,
     fake_api_log: FakeApiLog,
     media_dir: Path,
@@ -873,10 +856,11 @@ def test_image_upload_sends_the_request_that_attach_sends(
     gh api fills in when it stands bare in the path argument.
     """
     name = "demo & {owner}+é.PNG"
-    (media_dir / name).write_bytes(bytes(range(256)))
+    image = bytes(range(256))
+    (media_dir / name).write_bytes(image)
 
     edited = edit_with_attachments("b", [name])
-    uploaded = upload_images([name])
+    uploaded = upload_image(image, name)
 
     by_attach, by_image_upload = [
         entry["upload_request"] for entry in fake_api_log() if "upload_request" in entry
@@ -889,7 +873,7 @@ def test_image_upload_sends_the_request_that_attach_sends(
             "content_type": ["image/png"],
             "repository_id": ["1"],
         },
-        "body": bytes(range(256)).hex(),
+        "body": image.hex(),
         "headers": {
             "Host": "uploads.github.com",
             "Authorization": f"token {GITHUB_TOKEN}",

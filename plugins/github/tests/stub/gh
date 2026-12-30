@@ -145,8 +145,7 @@ def _failed_upload(argv: list[str]) -> tuple[int, str, str] | None:
 def _image_upload(argv: list[str]) -> tuple[int, str, str] | None:
     """Return gh's answer to an image_upload request, or None for another call.
 
-    upload-fails.png gets GitHub's 422, unopened.png gh's error for an --input
-    it cannot open, and no-url.png an answer without a url.
+    upload-fails.png gets GitHub's 422, and no-url.png an answer without a url.
     """
     url, _, query = argv[-1].partition("?")
     if url != IMAGE_UPLOAD_URL:
@@ -154,9 +153,6 @@ def _image_upload(argv: list[str]) -> tuple[int, str, str] | None:
     (name,) = parse_qs(query)["name"]
     if name == UPLOAD_FAILS_NAME:
         return 1, FAILED_IMAGE_ANSWER, "gh: Validation Failed (HTTP 422)\n"
-    if name == "unopened.png":
-        path = argv[argv.index("--input") + 1]
-        return 1, "", f"open {path}: permission denied\n"
     if name == "no-url.png":
         return 0, "{}", ""
     asset_id = f"fake-{re.sub('[^A-Za-z0-9._-]', '-', name)}"

@@ -373,23 +373,13 @@
         "type": "object",
         "properties": {
           "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"},
-          "images": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 50,
-            "items": {
-              "type": "object",
-              "properties": {
-                "path": {"type": "string", "pattern": "^/"}
-              },
-              "required": ["path"],
-              "additionalProperties": false
-            }
-          }
+          "image": {"type": "string"},
+          "name": {"type": "string", "pattern": "^[^/]+$"}
         },
-        "required": ["repo", "images"],
+        "required": ["repo", "image", "name"],
         "additionalProperties": false
       },
+      "upload_inputs": ["image"],
       "credentials": [{"env": "GH_TOKEN"}],
       "timeout": "10m",
       "executable": "/plugin/bin/image_upload",
@@ -399,20 +389,9 @@
           "exit_code": {"type": "integer"},
           "stdout": {"type": "string"},
           "stderr": {"type": "string"},
-          "images": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "path": {"type": "string"},
-                "url": {"type": "string"}
-              },
-              "required": ["path", "url"],
-              "additionalProperties": false
-            }
-          }
+          "url": {"type": "string"}
         },
-        "required": ["exit_code", "stdout", "stderr", "images"],
+        "required": ["exit_code", "stdout", "stderr"],
         "additionalProperties": false
       }
     },

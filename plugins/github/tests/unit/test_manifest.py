@@ -73,17 +73,8 @@ ATTACH_PROPERTY = {
         "additionalProperties": False,
     },
 }
-IMAGES_PROPERTY = {
-    "type": "array",
-    "minItems": 1,
-    "maxItems": 50,
-    "items": {
-        "type": "object",
-        "properties": {"path": {"type": "string", "pattern": "^/"}},
-        "required": ["path"],
-        "additionalProperties": False,
-    },
-}
+FILE_NAME_PROPERTY = {"type": "string", "pattern": "^[^/]+$"}
+UPLOAD_ID = "upl_" + "a" * 22
 # Each command action's argv, which starts gh-cage, and its parameters in order.
 COMMAND_ACTIONS: dict[str, tuple[tuple[str, ...], tuple[Parameter, ...]]] = {
     "pr_list": (
@@ -143,21 +134,13 @@ IMAGE_UPLOAD_OUTPUT_SCHEMA = {
         "exit_code": {"type": "integer"},
         "stdout": {"type": "string"},
         "stderr": {"type": "string"},
-        "images": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"path": {"type": "string"}, "url": {"type": "string"}},
-                "required": ["path", "url"],
-                "additionalProperties": False,
-            },
-        },
+        "url": {"type": "string"},
     },
-    "required": ["exit_code", "stdout", "stderr", "images"],
+    "required": ["exit_code", "stdout", "stderr"],
     "additionalProperties": False,
 }
 # pr_create and pr_edit add the pull request their stdout names, and
-# image_upload adds the images it uploaded.
+# image_upload adds the uploaded image's link.
 OUTPUT_SCHEMAS = dict.fromkeys(SCRIPT_TIMEOUTS, SCRIPT_OUTPUT_SCHEMA) | {
     "pr_create": PULL_REQUEST_OUTPUT_SCHEMA,
     "pr_edit": PULL_REQUEST_OUTPUT_SCHEMA,
@@ -251,8 +234,12 @@ INPUTS: dict[str, tuple[dict[str, dict[str, object]], set[str]]] = {
         {"repo", "pr_number", "head_sha"},
     ),
     "image_upload": (
-        {"repo": REPO_PROPERTY, "images": IMAGES_PROPERTY},
-        {"repo", "images"},
+        {
+            "repo": REPO_PROPERTY,
+            "image": TEXT_PROPERTY,
+            "name": FILE_NAME_PROPERTY,
+        },
+        {"repo", "image", "name"},
     ),
     "run_view": (
         {
@@ -635,44 +622,39 @@ def test_attach_accepts_fifty_entries_with_alt(
     )
 
 
+@pytest.mark.parametrize("name", sorted(SCRIPT_TIMEOUTS))
+def test_only_image_upload_takes_an_upload(manifest: Manifest, name: str) -> None:
+    """The image_upload action takes its image as an upload; no other takes one."""
+    action = manifest.actions[name]
+
+    assert isinstance(action, ScriptAction)
+    assert action.upload_inputs == (("image",) if name == "image_upload" else ())
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
-        {},
-        {"images": []},
-        {"images": [{"path": "/r/x.png"}] * 51},
-        {"images": [{"path": "r/x.png"}]},
-        {"images": [{"path": "/r/x.png", "alt": "a"}]},
-        {"images": [{}]},
-        {"images": ["/r/x.png"]},
-        {"images": [{"path": "/r/x.png"}], "pr_number": 5},
+        {"name": "x.png"},
+        {"image": UPLOAD_ID},
+        {"image": UPLOAD_ID, "name": ""},
+        {"image": UPLOAD_ID, "name": "shots/x.png"},
+        {"image": UPLOAD_ID, "name": "x.png", "pr_number": 5},
     ],
-    ids=[
-        "no-images",
-        "empty",
-        "51-images",
-        "relative",
-        "alt",
-        "no-path",
-        "bare-path",
-        "unknown-member",
-    ],
+    ids=["no-image", "no-name", "empty-name", "slash-in-name", "unknown-member"],
 )
 def test_image_upload_refuses_an_input_outside_its_schema(
     manifest: Manifest, arguments: dict[str, object]
 ) -> None:
-    """No image, 51, a relative path, a member besides path, or a stray one fails."""
+    """A missing image or name, an empty name, a '/' in it, or a stray member fails."""
     with pytest.raises(InputError):
         validate_input(manifest.actions["image_upload"], {"repo": "o/n", **arguments})
 
 
-def test_image_upload_accepts_fifty_images_and_a_hash_in_a_path(
-    manifest: Manifest,
-) -> None:
-    """Fifty absolute paths pass, each with the '#' that attach refuses."""
-    images = [{"path": f"/r/shot#{index}.png"} for index in range(50)]
+def test_image_upload_accepts_a_name_with_spaces_and_a_hash(manifest: Manifest) -> None:
+    """A name passes with any character but a '/'."""
+    arguments = {"repo": "o/n", "image": UPLOAD_ID, "name": "a b & {owner}#é.PNG"}
 
-    validate_input(manifest.actions["image_upload"], {"repo": "o/n", "images": images})
+    validate_input(manifest.actions["image_upload"], arguments)
 
 
 def test_dockerfile_links_each_script_action(manifest: Manifest) -> None:
